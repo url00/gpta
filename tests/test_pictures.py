@@ -255,5 +255,6 @@ class ModuleReaderTests(unittest.TestCase):
         self.assertEqual(fetched, ["https://ex.com/a.png"])
         self.assertEqual(plain.media, page.read("https://ex.com/post").media)
 
+
 if __name__ == "__main__":
     unittest.main()
