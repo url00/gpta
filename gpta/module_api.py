@@ -35,6 +35,7 @@ from .blocks import (
     Element,
     Heading,
     KeyValue,
+    Picture,
     QrCode,
     QrItem,
     Rule,
@@ -65,6 +66,7 @@ __all__ = [
     "Module",
     "ModuleContext",
     "ModuleStore",
+    "Picture",
     "QrCode",
     "QrItem",
     "Reading",
@@ -121,16 +123,20 @@ class Reading:
 class _NoReader:
     """``ctx.reader`` outside the host: there is no network to read from."""
 
-    def read(self, url: str) -> Reading:
+    def read(self, url: str, *, pictures: bool = False) -> Reading:
         raise FetchError("this context has no page reader")
 
-    def read_html(self, html: str, url: str, title: str = "") -> Reading:
+    def read_html(
+        self, html: str, url: str, title: str = "", *, pictures: bool = False
+    ) -> Reading:
         raise FetchError("this context has no page reader")
 
-    def article(self, url: str) -> list[Element]:
+    def article(self, url: str, *, pictures: bool = False) -> list[Element]:
         return list(self.read(url).blocks)
 
-    def html(self, html: str, url: str, title: str = "") -> list[Element]:
+    def html(
+        self, html: str, url: str, title: str = "", *, pictures: bool = False
+    ) -> list[Element]:
         return list(self.read_html(html, url, title).blocks)
 
 
@@ -177,7 +183,10 @@ class ModuleContext:
     #: public page and returns a :class:`Reading`; ``read_html(html, url,
     #: title="")`` does the same for HTML the module already has.
     #: ``article()`` and ``html()`` return just the blocks. All raise
-    #: :class:`FetchError`. The default has no network; tests pass a fake.
+    #: :class:`FetchError`, and all take ``pictures=True`` to keep the
+    #: page's pictures as :class:`Picture` blocks (fetched, so slower: use it
+    #: for an article about to print). The default has no network; tests
+    #: pass a fake.
     reader: Any = field(default_factory=_NoReader)
     #: ``ctx.paper_mm(content)``: roughly how many millimetres of paper
     #: ``content`` (blocks or a :class:`Document`) would use if returned

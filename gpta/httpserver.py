@@ -24,8 +24,13 @@ log = logging.getLogger("gpta.httpserver")
 
 MAX_BODY = 64 * 1024
 # Instant prints carry the pasted text itself (up to 150,000 characters).
-# The image test may carry a picture (the console shrinks it first).
-LARGE_BODY_PATHS = {"/api/instant/preview", "/api/instant/print", "/api/images/test"}
+# The image test and added pictures carry a picture (the console shrinks it first).
+LARGE_BODY_PATHS = {
+    "/api/instant/preview",
+    "/api/instant/print",
+    "/api/images/test",
+    "/api/pictures",
+}
 MAX_LARGE_BODY = 1024 * 1024
 STATE_CHANGING = {"POST", "PATCH"}
 
@@ -68,6 +73,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", r"/api/printer/test", "test_printer"),
         ("POST", r"/api/instant/preview", "instant_preview"),
         ("POST", r"/api/instant/print", "instant_print"),
+        ("POST", r"/api/pictures", "add_picture"),
         ("POST", r"/api/reader/fetch", "reader_fetch"),
         ("POST", r"/api/reader/print", "reader_print"),
         # A scanned QR selection code. GET on purpose: a phone's camera opens
@@ -240,6 +246,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_instant_print(self) -> None:
         self._json(200, self.server.service.instant_print(self._body_json))
+
+    def _h_add_picture(self) -> None:
+        self._json(200, self.server.service.add_picture(self._body_json))
 
     def _h_reader_fetch(self) -> None:
         self._json(200, self.server.service.reader_fetch(self._body_json))

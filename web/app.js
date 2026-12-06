@@ -696,6 +696,11 @@ let instantTimer = null;
 let instantSeq = 0;      // drops preview responses that arrive out of order
 let instantPaper = null; // paper width the preview was drawn for
 let instantShown = null; // the last preview, with the request it answers
+// Pictures added to the print, in order: the server's id, and the shrunk
+// picture itself (shown as a thumbnail, and sent again if the server has
+// forgotten it, after a restart say).
+let instantPictures = [];
+const instantPictureList = document.getElementById("instant-picture-list");
 
 function instantBody() {
   return {
@@ -703,7 +708,73 @@ function instantBody() {
     size: instantSize.value,
     layout: instantLayout.value,
     format: instantFormat.value,
+    pictures: instantPictures.map((picture) => picture.id),
   };
+}
+
+function hasInstantContent() {
+  return Boolean(instantText.value.trim()) || instantPictures.length > 0;
+}
+
+// Calls an Instant endpoint; if the server no longer has the pictures,
+// sends them again and retries once.
+async function instantApi(path, extra = {}) {
+  try {
+    return await api(path, { method: "POST", body: { ...instantBody(), ...extra } });
+  } catch (error) {
+    if (!/no longer loaded/.test(error.message) || !instantPictures.length) throw error;
+    for (const picture of instantPictures) {
+      picture.id = (await api("/api/pictures", { method: "POST", body: { data: picture.data } })).id;
+    }
+    return api(path, { method: "POST", body: { ...instantBody(), ...extra } });
+  }
+}
+
+function renderInstantPictures() {
+  instantPictureList.replaceChildren();
+  instantPictures.forEach((picture, index) => {
+    const item = make("li");
+    const thumb = make("img");
+    thumb.src = picture.data;
+    thumb.alt = `Picture ${index + 1}`;
+    const remove = make("button", "secondary", "×");
+    remove.type = "button";
+    remove.title = "Remove this picture";
+    remove.setAttribute("aria-label", `Remove picture ${index + 1}`);
+    remove.addEventListener("click", () => {
+      instantPictures = instantPictures.filter((item) => item !== picture);
+      renderInstantPictures();
+      scheduleInstantPreview();
+    });
+    item.append(thumb, remove);
+    instantPictureList.append(item);
+  });
+}
+
+async function addInstantPictures(files) {
+  const images = [...files].filter((file) => file.type.startsWith("image/"));
+  if (!images.length) return;
+  instantNote.textContent = `Adding ${images.length} picture${images.length === 1 ? "" : "s"}...`;
+  try {
+    for (const file of images) {
+      if (instantPictures.length >= 10) throw new Error("At most 10 pictures per print.");
+      const data = await shrinkPicture(file);
+      const added = await api("/api/pictures", { method: "POST", body: { data } });
+      instantPictures.push({ id: added.id, data });
+      renderInstantPictures();
+    }
+    instantNote.textContent = "";
+  } catch (error) {
+    instantNote.textContent = "";
+    showBanner(error.message);
+  }
+  scheduleInstantPreview();
+}
+
+function pictureNote(note) {
+  if (!note || !note.found) return "";
+  const printed = `${note.printed} picture${note.printed === 1 ? "" : "s"}`;
+  return note.failed ? ` · ${printed} (${note.failed} could not be loaded)` : ` · ${printed}`;
 }
 
 function saveInstantDraft() {
@@ -728,7 +799,7 @@ function loadInstantDraft() {
 function showInstantCount(preview) {
   const chars = `${instantText.value.length.toLocaleString()} characters`;
   document.getElementById("instant-count").textContent = preview
-    ? `${chars} · about ${paperLength(preview.paper_mm)} of paper`
+    ? `${chars}${pictureNote(preview.pictures)} · about ${paperLength(preview.paper_mm)} of paper`
     : chars;
 }
 
@@ -737,15 +808,15 @@ async function currentInstantPreview() {
   const body = instantBody();
   const key = JSON.stringify(body);
   if (instantShown && instantShown.key === key) return instantShown.preview;
-  const preview = await api("/api/instant/preview", { method: "POST", body });
-  instantShown = { key, preview };
+  const preview = await instantApi("/api/instant/preview");
+  instantShown = { key: JSON.stringify(instantBody()), preview };
   return preview;
 }
 
 async function updateInstantPreview() {
   const seq = ++instantSeq;
   showInstantCount(null);
-  if (!instantText.value.trim()) {
+  if (!hasInstantContent()) {
     instantImg.hidden = true;
     instantEmpty.hidden = false;
     return;
@@ -787,18 +858,44 @@ function bindInstant() {
   const print = document.getElementById("instant-print");
   print.addEventListener("click", () => {
     busy(print, async () => {
-      if (!instantText.value.trim()) throw new Error("Nothing to print yet.");
-      const answer = await confirmLongPrint("This text", await currentInstantPreview());
+      if (!hasInstantContent()) throw new Error("Nothing to print yet.");
+      const answer = await confirmLongPrint("This print", await currentInstantPreview());
       if (!answer) return;
-      const result = await api("/api/instant/print", {
-        method: "POST", body: { ...instantBody(), confirmed: answer === "confirmed" },
-      });
+      const result = await instantApi("/api/instant/print", { confirmed: answer === "confirmed" });
       await refresh();
       instantNote.textContent = queuedNotice(result.job);
     });
   });
+  const pictureFile = document.getElementById("instant-picture-file");
+  document.getElementById("instant-add-picture").addEventListener("click", () => pictureFile.click());
+  pictureFile.addEventListener("change", () => {
+    addInstantPictures(pictureFile.files);
+    pictureFile.value = "";
+  });
+  instantText.addEventListener("paste", (event) => {
+    const files = [...(event.clipboardData ? event.clipboardData.files : [])];
+    if (!files.some((file) => file.type.startsWith("image/"))) return;
+    // A copied picture alone: add it. With text alongside, paste the text too.
+    if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+    addInstantPictures(files);
+  });
+  const editor = instantText.closest(".instant-editor");
+  editor.addEventListener("dragover", (event) => {
+    if (![...event.dataTransfer.types].includes("Files")) return;
+    event.preventDefault();
+    editor.classList.add("dropping");
+  });
+  editor.addEventListener("dragleave", () => editor.classList.remove("dropping"));
+  editor.addEventListener("drop", (event) => {
+    editor.classList.remove("dropping");
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    addInstantPictures(event.dataTransfer.files);
+  });
   document.getElementById("instant-clear").addEventListener("click", () => {
     instantText.value = "";
+    instantPictures = [];
+    renderInstantPictures();
     scheduleInstantPreview();
     instantText.focus();
   });
@@ -830,7 +927,7 @@ function showReaderPage(page) {
   readerImg.hidden = false;
   readerEmpty.hidden = true;
   readerPrint.disabled = false;
-  readerMeta.textContent = `${page.title || page.url} · ${readerSummary(page)}`;
+  readerMeta.textContent = `${page.title || page.url} · ${readerSummary(page)}${pictureNote(page.pictures)}`;
 }
 
 function bindReader() {
@@ -843,7 +940,10 @@ function bindReader() {
     try {
       showReaderPage(await api("/api/reader/fetch", {
         method: "POST",
-        body: { url, size: readerSize.value, layout: readerLayout.value },
+        body: {
+          url, size: readerSize.value, layout: readerLayout.value,
+          pictures: document.getElementById("reader-pictures").checked,
+        },
       }));
     } catch (error) {
       readerMeta.textContent = "";
@@ -855,7 +955,7 @@ function bindReader() {
     if (event.key === "Enter") fetchPage();
   });
   // Re-fetch so the preview matches the new size (only after a fetch).
-  for (const select of [readerSize, readerLayout]) {
+  for (const select of [readerSize, readerLayout, document.getElementById("reader-pictures")]) {
     select.addEventListener("change", () => { if (readerPage) fetchPage(); });
   }
   readerPrint.addEventListener("click", () => {

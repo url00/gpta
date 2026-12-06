@@ -41,6 +41,12 @@
         <p class="desc">Paste or type anything. It wraps to the paper width and prints once.</p>
         <label class="field" for="instant-text">Text</label>
         <textarea id="instant-text" rows="10" spellcheck="true" placeholder="Paste text here"></textarea>
+        <div class="instant-pictures">
+          <button id="instant-add-picture" type="button" class="secondary">Add pictures</button>
+          <input id="instant-picture-file" type="file" accept="image/*" multiple hidden>
+          <p class="desc">Pictures print after the text; paste or drop them into the text box too. In Markdown, an image link on a line of its own prints the picture. They print with the image settings on the Settings tab.</p>
+        </div>
+        <ul id="instant-picture-list" class="picture-list" aria-label="Pictures to print"></ul>
         <div class="instant-controls">
           <label class="field">Size
             <select id="instant-size">
@@ -83,7 +89,7 @@
 
       <section class="reader" aria-labelledby="reader-title">
         <h2 id="reader-title">Print a web page</h2>
-        <p class="desc">Paste a link to an article. Its text is pulled out, reader-mode style, and laid out as a receipt.</p>
+        <p class="desc">Paste a link to an article. Its text and pictures are pulled out, reader-mode style, and laid out as a receipt.</p>
         <label class="field" for="reader-url">Page URL</label>
         <div class="reader-fetch">
           <input id="reader-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com/article">
@@ -107,6 +113,7 @@
               <option value="triple">Three columns</option>
             </select>
           </label>
+          <label class="check" title="Print the page's pictures, with the image settings on the Settings tab"><input type="checkbox" id="reader-pictures" checked autocomplete="off"> Pictures</label>
         </div>
         <p id="reader-meta" class="meta"></p>
         <div class="paper">

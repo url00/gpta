@@ -33,6 +33,9 @@ must be quick.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -216,6 +219,51 @@ def prepare(image: Image.Image, width: int, settings: Settings) -> Image.Image:
             ImageFilter.UnsharpMask(radius=1.2, percent=settings.sharpen, threshold=2)
         )
     return grey.point(_tone_table(settings))
+
+
+# -- pictures kept in receipts -------------------------------------------
+#: Widest picture a receipt keeps: the widest paper. Narrower pictures are
+#: kept as they are, so small ones are not blown up before they print.
+PICTURE_MAX_WIDTH = 576
+#: Tallest a kept picture may be, as a multiple of its width limit.
+PICTURE_MAX_ASPECT = 4
+#: Pictures smaller than this either way are icons, spacers or tracking
+#: pixels, not content.
+PICTURE_MIN_SIDE = 32
+
+
+def encode_picture(image: Image.Image) -> str:
+    """``image`` as :class:`~gpta.blocks.Picture` data: flattened onto
+    white, grey, at most :data:`PICTURE_MAX_WIDTH` dots wide, as base64 JPEG.
+
+    Raises ValueError for a picture too large to decode safely or too small
+    to be content.
+    """
+    if image.width * image.height > MAX_SOURCE_PIXELS:
+        raise ValueError("picture is too large")
+    if min(image.size) < PICTURE_MIN_SIDE:
+        raise ValueError("picture is too small")
+    grey = flatten(image).convert("L")
+    limit = PICTURE_MAX_WIDTH
+    scale = min(1.0, limit / grey.width, limit * PICTURE_MAX_ASPECT / grey.height)
+    if scale < 1:
+        grey = resize(grey, round(grey.width * scale))
+    buffer = io.BytesIO()
+    # High quality: the dither sharpens what is there, artefacts included.
+    grey.save(buffer, "JPEG", quality=92)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def decode_picture(data: str) -> Image.Image:
+    """The image in :class:`~gpta.blocks.Picture` data; raises ValueError."""
+    try:
+        image = Image.open(io.BytesIO(base64.b64decode(data, validate=True)))
+        if image.width * image.height > MAX_SOURCE_PIXELS:
+            raise ValueError("picture is too large")
+        image.load()
+    except (binascii.Error, OSError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"picture cannot be read: {exc}") from exc
+    return image
 
 
 # -- placing the dots ---------------------------------------------------

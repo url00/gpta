@@ -302,8 +302,31 @@ dots are counted in linear light with a gamma control for dot gain.
   should prefer an ordered method or dither off the request path.
 - **The test chart is drawn in code**, so it needs no image file or licence.
 
-**Revisit when** web pages print pictures (the next step): a picture needs a
-block kind, and blocks are saved as JSON, so decide whether a block holds the
-source picture (re-dithered on render, so settings and paper width apply) or
-the dithered dots (smaller, fixed).
+## 15. Pictures in receipts
+
+**Decision (2026-12-06):** a `Picture` block holds the source picture, not
+its dots: grey, at most 576 pixels wide, as base64 JPEG (quality 92). It is
+dithered when the receipt is rendered, with the image settings in force,
+and the result is cached (64 pictures, by data, width and settings), so a
+preview and its print cost one dithering.
+
+- **Source, not dots,** so a picture follows the paper width, the margins
+  switch and the image settings like text does, and a saved receipt stays
+  data (decision 8). The price is dithering at render time, which the
+  cache absorbs.
+- **Grey JPEG at paper width** keeps a picture to tens of kilobytes; the
+  reader keeps 8 fetched pages in memory, pictures included.
+- **The renderer reads the image settings from a process-wide setting**,
+  like the margins switch, instead of a parameter on every render call.
+- **Fetching stays out of the parsers.** The reader and Markdown leave
+  `PictureRef` markers; `gpta/pictures.py` fetches them through the
+  reader's public-address-only connection, three at a time (sites such as
+  Wikimedia answer more with HTTP 429, retried once), with a 30-second
+  limit for the lot. A picture that fails is dropped, and counted.
+- **Instant pictures are uploaded once** and referred to by id, so typing
+  does not resend them for every preview.
+
+**Revisit when** receipts are saved with pictures in quantity (module
+output, print history): pictures could then move to a table of their own,
+with blocks holding only a reference.
 

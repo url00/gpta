@@ -156,14 +156,17 @@ class ModuleTests(unittest.TestCase):
         def __init__(self, pages):
             self.pages = pages
             self.read_urls = []
+            self.pictures = []  # what each read asked for
 
-        def read(self, url):
+        def read(self, url, *, pictures=False):
             self.read_urls.append(url)
+            self.pictures.append(pictures)
             if url not in self.pages:
                 raise FetchError("not a web page (application/pdf)")
             return self.pages[url]
 
-        def read_html(self, html, url, title=""):
+        def read_html(self, html, url, title="", *, pictures=False):
+            self.pictures.append(pictures)
             blocks = (Heading(title), Rule(heavy=True), Text(html))
             return Reading(blocks, words=len(html.split()))
 
@@ -275,6 +278,11 @@ class ModuleTests(unittest.TestCase):
             ctx = self.hn_ctx(tmp)
             linked = module.on_select(ctx, {"id": 1})
             self.assertEqual(len(linked), 42)
+            # Only the article being printed is read with its pictures.
+            self.assertEqual(ctx.reader.pictures, [True])
+            off = self.hn_ctx(tmp, pictures=False)
+            module.on_select(off, {"id": 1})
+            self.assertEqual(off.reader.pictures, [False])
             own = module.on_select(ctx, {"id": 2})
             self.assertEqual(text_of(own[0]), "Ask HN: Two?")
             self.assertIn("Own text", text_of(own[-1]))

@@ -462,6 +462,88 @@ class ApiTests(unittest.TestCase):
             status, printed = self.json("POST", "/api/images/test", {"print": True})
             self.assertEqual((status, printed["job"]["state"]), (200, "pending"))
 
+    def test_pictures_in_instant_and_web_page_prints(self):
+        import base64
+
+        from gpta import pictures
+        from gpta.reader import Page, ReaderError
+
+        pictures._fetched.items.clear()
+        buffer = io.BytesIO()
+        Image.new("RGB", (300, 200), "navy").save(buffer, "JPEG")
+        jpeg = buffer.getvalue()
+        fetched = []
+
+        def picture_fetcher(url):
+            fetched.append(url)
+            if "missing" in url:
+                raise ReaderError("the site answered HTTP 404")
+            return jpeg
+
+        self.service.picture_fetcher = picture_fetcher
+
+        # Instant: an added picture, alone or after text.
+        data = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        status, added = self.json("POST", "/api/pictures", {"data": data})
+        self.assertEqual((status, added["width"], added["height"]), (200, 300, 200))
+        status, alone = self.json(
+            "POST", "/api/instant/preview", {"text": "", "pictures": [added["id"]]}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(alone["pictures"], {"found": 1, "printed": 1, "failed": 0})
+        status, both = self.json(
+            "POST",
+            "/api/instant/preview",
+            {"text": "Look:", "pictures": [added["id"]]},
+        )
+        self.assertGreater(both["height_px"], alone["height_px"])
+        for bad, message in (
+            ({"text": "", "pictures": []}, "add some text or a picture"),
+            ({"text": "x", "pictures": ["gone"]}, "no longer loaded"),
+            ({"text": "x", "pictures": "nope"}, "list of picture ids"),
+            ({"text": "x", "pictures": ["a"] * 11}, "at most 10"),
+        ):
+            with self.subTest(bad):
+                status, body = self.json("POST", "/api/instant/preview", bad)
+                self.assertEqual(status, 400)
+                self.assertIn(message, body["error"])
+        status, body = self.json("POST", "/api/pictures", {"data": "data:,hello"})
+        self.assertEqual(status, 400)
+
+        # Markdown image lines are fetched; a missing one is left out.
+        markdown_text = (
+            "# Trip\n![a](https://pics.example/a.jpg)\n"
+            "![b](https://pics.example/missing.jpg)\n"
+        )
+        status, md = self.json(
+            "POST",
+            "/api/instant/preview",
+            {"text": markdown_text, "format": "markdown"},
+        )
+        self.assertEqual(md["pictures"], {"found": 2, "printed": 1, "failed": 1})
+
+        # Web pages keep their pictures unless asked not to.
+        html = (
+            "<html><body><article>"
+            "<p>The receipt printer hums along quietly, line after line.</p>"
+            '<figure><img src="/photo.jpg"><figcaption>Hum</figcaption></figure>'
+            "</article></body></html>"
+        )
+        self.service.reader_fetcher = lambda url: Page("https://blog.example/w", html)
+        status, page = self.json("POST", "/api/reader/fetch", {"url": "x"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page["pictures"], {"found": 1, "printed": 1, "failed": 0})
+        self.assertIn("https://blog.example/photo.jpg", fetched)
+        status, plain = self.json(
+            "POST", "/api/reader/fetch", {"url": "x", "pictures": False}
+        )
+        self.assertEqual(plain["pictures"]["found"], 0)
+        self.assertLess(plain["height_px"], page["height_px"])
+        status, _ = self.json(
+            "POST", "/api/reader/fetch", {"url": "x", "pictures": "yes"}
+        )
+        self.assertEqual(status, 400)
+
     def test_instant_preview_and_print(self):
         status, body, _ = self.request(
             "POST", "/api/instant/preview", {"text": "héllo — wörld", "size": "huge"}

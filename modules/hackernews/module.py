@@ -58,17 +58,21 @@ READ_BUDGET_SECONDS = 60
 READ_WORKERS = 8
 
 
-def read(ctx: ModuleContext, story: dict) -> Reading:
+def read(ctx: ModuleContext, story: dict, *, pictures: bool = False) -> Reading:
     """The story's article: the linked page in reader mode, or the post's
-    own text (Ask HN and the like). Raises FetchError."""
+    own text (Ask HN and the like), with its pictures if ``pictures``.
+    Raises FetchError."""
     url = story.get("url")
     if url:
-        return ctx.reader.read(url)
+        return ctx.reader.read(url, pictures=pictures)
     text = story.get("text")
     if not text:
         raise FetchError("this story has no article or text")
     return ctx.reader.read_html(
-        text, DISCUSSION.format(story.get("id")), story.get("title") or ""
+        text,
+        DISCUSSION.format(story.get("id")),
+        story.get("title") or "",
+        pictures=pictures,
     )
 
 
@@ -292,6 +296,7 @@ class HackerNewsModule(Module):
             "text_only": True,
             "min_words": 400,
             "paper_estimates": True,
+            "pictures": True,
             "comments": True,
             "comment_threads": 5,
             "comment_replies": 3,
@@ -328,6 +333,8 @@ class HackerNewsModule(Module):
             "max": 20000,
         },
         "paper_estimates": {"type": "bool", "label": "Show paper estimates"},
+        # The article's pictures, with the image settings (Settings tab).
+        "pictures": {"type": "bool", "label": "Print pictures"},
         # Comments print as a second job after the article.
         "comments": {"type": "bool", "label": "Print comments too"},
         "comment_threads": {
@@ -522,7 +529,8 @@ class HackerNewsModule(Module):
         if not isinstance(story, dict) or story.get("dead") or story.get("deleted"):
             raise FetchError(f"story {story_id} is no longer available")
         ctx.emit(f"printing story {story_id}: {story.get('title')}")
-        article = list(read(ctx, story).blocks)
+        pictures = bool(ctx.options.get("pictures", True))
+        article = list(read(ctx, story, pictures=pictures).blocks)
         if not ctx.options.get("comments", True):
             return article
         try:

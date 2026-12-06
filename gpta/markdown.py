@@ -6,13 +6,16 @@ bullet, numbered and task lists (nested by indentation), quotes, fenced and
 indented code, tables and horizontal rules. Inline, ``**bold**`` prints
 bold; italics, strikethrough and code marks are dropped (the receipt font
 has no italic); links print as their text with the address in brackets.
+With ``pictures``, an image on a line of its own (``![alt](https://...)``,
+optionally linked) becomes a :class:`PictureRef` for the caller to fetch;
+its title, if any, is the caption. Otherwise an image prints as its alt text.
 """
 
 from __future__ import annotations
 
 import re
 
-from .blocks import Checkbox, Element, Heading, Rule, Text
+from .blocks import Checkbox, Element, Heading, PictureRef, Rule, Text
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -23,13 +26,18 @@ _ITEM = re.compile(r"^( *)([-*+]|\d{1,9}[.)])(?:[ \t]+(.*)|$)")
 _TASK = re.compile(r"^\[([ xX])\][ \t]+(.*)$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _INDENT_CODE = "    "
+_IMAGE_LINE = re.compile(
+    r'^ {0,3}\[?!\[[^\]]*\]\(\s*<?(https?://[^\s>)]+)>?(?:\s+"([^"]*)")?\s*\)'
+    r"(?:\]\([^)]*\))?\s*$"
+)
 
 #: Deepest list nesting shown; deeper items stay at this indent.
 MAX_LIST_DEPTH = 4
 
 
-def to_blocks(text: str) -> list[Element]:
-    """The receipt blocks for Markdown ``text``."""
+def to_blocks(text: str, *, pictures: bool = False) -> list[Element]:
+    """The receipt blocks for Markdown ``text``; see the module docstring
+    for ``pictures``."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4).split("\n")
     out: list[Element] = []
     para: list[str] = []
@@ -104,6 +112,12 @@ def to_blocks(text: str) -> list[Element]:
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
                 out.append(_row(lines[i]))
                 i += 1
+            continue
+        image = _IMAGE_LINE.match(line) if pictures else None
+        if image:
+            flush()
+            out.append(PictureRef(image.group(1), image.group(2) or ""))
+            i += 1
             continue
         item = _ITEM.match(line)
         if item and (not para or item.group(3)):

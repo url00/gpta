@@ -2,9 +2,9 @@
 
 Every kind is a small frozen dataclass that converts to and from plain JSON
 (:func:`to_dict` / :func:`from_dict`), so receipts can be saved in the
-database and, later, sent over IPC. New kinds (images, say) are
-added by defining a dataclass with a ``kind`` and registering it in
-:data:`KINDS`; the renderer then needs a layout function for it.
+database and, later, sent over IPC. New kinds are added by defining a
+dataclass with a ``kind`` and registering it in :data:`KINDS`; the renderer
+then needs a layout function for it.
 """
 
 from __future__ import annotations
@@ -277,9 +277,59 @@ class QrItem:
         _choice(self.qr, "QrItem.qr", tuple(QR_SIZES))
 
 
+#: Longest :class:`Picture` data, in base64 characters (about 1.5 MB).
+PICTURE_MAX_CHARS = 2_000_000
+
+
+@dataclass(frozen=True)
+class Picture:
+    """A picture, printed in dots across the width (smaller pictures at up
+    to twice their size), with an optional ``caption`` in small text under it.
+
+    ``data`` is the picture as base64 JPEG or PNG. The host keeps it grey and
+    at most 576 dots wide (``dither.encode_picture`` makes one from any
+    image); it is dithered when the receipt is rendered, with the operator's
+    image settings, so it prints at its best whatever the paper.
+    """
+
+    kind: ClassVar[str] = "picture"
+
+    data: str
+    caption: str = ""
+
+    def __post_init__(self) -> None:
+        _str(self.data, "Picture.data")
+        _str(self.caption, "Picture.caption")
+        if not self.data:
+            raise ValueError("Picture.data must not be empty")
+        if len(self.data) > PICTURE_MAX_CHARS:
+            raise ValueError(
+                f"Picture.data must be at most {PICTURE_MAX_CHARS} characters"
+            )
+
+
+@dataclass(frozen=True)
+class PictureRef:
+    """A picture still to be fetched from ``url``: made by the web page
+    reader and Markdown, and replaced by a :class:`Picture` (or dropped)
+    before rendering. Never saved or rendered itself."""
+
+    url: str
+    caption: str = ""
+
+
 #: Everything a module may return from ``fetch()``.
 Element = (
-    Block | Heading | Text | Rule | KeyValue | Checkbox | BarChart | QrCode | QrItem
+    Block
+    | Heading
+    | Text
+    | Rule
+    | KeyValue
+    | Checkbox
+    | BarChart
+    | QrCode
+    | QrItem
+    | Picture
 )
 
 KINDS: dict[str, type] = {
@@ -294,6 +344,7 @@ KINDS: dict[str, type] = {
         BarChart,
         QrCode,
         QrItem,
+        Picture,
     )
 }
 
@@ -353,6 +404,8 @@ def text_of(element: Element) -> str:
         return element.title + "".join(bar.label for bar in element.bars)
     if isinstance(element, QrItem):
         return element.label + element.title + element.note
+    if isinstance(element, Picture):
+        return element.caption
     return ""
 
 

@@ -103,6 +103,7 @@ wrapped to the paper width; don't pre-wrap or pad it.
 | `Bar(label, value, display="")` | `str`, number, `str` | `display` replaces the printed number, e.g. `"1.2k"` |
 | `QrCode(data)` | `str`, up to 1000 characters | A centred QR code, about 25 mm wide (larger for long data), e.g. a link to the full story |
 | `QrItem(data, title, note="", label="", side="right", qr="medium", indent=0)` | `side`: `left`, `right`; `qr`: `small`, `medium`, `large` (about 15, 20, 25 mm) | A list row: a QR code for `data` on one side, with `label` and bold `title` beside it and `note` in small text underneath. Always full width, also in columns. For codes that select something on this server, use `ctx.selections` (below) rather than building these by hand |
+| `Picture(data, caption="")` | `str` (base64 JPEG or PNG, up to 2,000,000 characters), `str` | A picture in dots, across the width (a small one at up to twice its size), dithered with the operator's image settings, with `caption` in small text under it. Always full width, also in columns. Prefer a grey picture at most 576 pixels wide: it renders fastest |
 
 `BarChart` also accepts `(label, value)` tuples in place of `Bar`s. Blocks are
 frozen dataclasses with plain fields, so the host can save them as JSON and
@@ -191,6 +192,10 @@ console's web page tab (public http/https sites only, HTML only, 3 MB):
   module already has, such as a post body from an API.
 - `ctx.reader.article(url)` and `ctx.reader.html(...)` return just the
   blocks.
+- Each takes `pictures=True` to keep the article's pictures as `Picture`
+  blocks, with figure captions, fetched the way the web page tab fetches
+  them. That fetches every picture, so use it for the article about to
+  print (in `on_select()`, say), not for pages read only to judge them.
 
 All raise `FetchError` when the page cannot be fetched or has no readable
 text (a PDF, say).

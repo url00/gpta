@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, dither, imagetest, markdown, reader, selections
+from . import __version__, dither, imagetest, markdown, pictures, reader, selections
 from .blocks import (
     LAYOUTS,
     PRINT_SIZES,
@@ -59,6 +59,7 @@ from .renderer import (
     build_receipt,
     render_image,
     render_text,
+    set_image_settings,
     set_wide_margins,
     test_receipt,
     to_png,
@@ -93,28 +94,60 @@ def print_style(body: dict) -> dict[str, str]:
 INSTANT_FORMATS = ("plain", "markdown")
 
 
+#: Most pictures added to one Instant print.
+INSTANT_MAX_PICTURES = 10
+
+
 def instant_receipt(body: Any) -> Receipt:
-    """A one-off receipt of pasted ``text``: no header or footer.
+    """A one-off receipt of pasted ``text``: no header or footer, and no
+    pictures (see :meth:`Service.instant_preview` for those).
 
     ``format`` is ``plain`` (the default) or ``markdown``.
     """
+    elements, style = instant_elements(body, pictures=False)
+    if not elements:
+        raise InvalidRequest("text must be a non-empty string")
+    return Receipt("", tuple(elements), **style)
+
+
+def instant_elements(
+    body: Any, *, pictures: bool = True
+) -> tuple[list[Any], dict[str, str]]:
+    """The blocks of an Instant print's ``text`` and its print style. With
+    ``pictures``, Markdown images on their own line are left as
+    :class:`~gpta.blocks.PictureRef` to fetch. Empty text gives no blocks."""
     if not isinstance(body, dict):
         raise InvalidRequest("body must be an object")
-    text = body.get("text")
-    if not isinstance(text, str) or not text.strip():
-        raise InvalidRequest("text must be a non-empty string")
+    text = body.get("text", "")
+    if not isinstance(text, str):
+        raise InvalidRequest("text must be a string")
     if len(text) > INSTANT_MAX_CHARS:
         raise InvalidRequest(f"text is longer than {INSTANT_MAX_CHARS:,} characters")
     form = body.get("format", "plain")
     if form not in INSTANT_FORMATS:
         raise InvalidRequest(f"format must be one of {', '.join(INSTANT_FORMATS)}")
     style = print_style(body)
+    if not text.strip():
+        return [], style
     if form == "plain":
-        return Receipt("", (Text(text.strip("\n")),), **style)
-    elements = markdown.to_blocks(text)
+        return [Text(text.strip("\n"))], style
+    elements = markdown.to_blocks(text, pictures=pictures)
     if not elements:
         raise InvalidRequest("the Markdown has nothing to print")
-    return Receipt("", tuple(elements), **style)
+    return elements, style
+
+
+def _picture_ids(body: dict) -> list[str]:
+    ids = body.get("pictures", [])
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise InvalidRequest("pictures must be a list of picture ids")
+    if len(ids) > INSTANT_MAX_PICTURES:
+        raise InvalidRequest(f"at most {INSTANT_MAX_PICTURES} pictures per print")
+    return ids
+
+
+def _picture_note(stats: pictures.Stats) -> dict[str, int]:
+    return {"found": stats.found, "printed": stats.loaded, "failed": stats.failed}
 
 
 #: Longest article text the reader keeps; the rest is cut with a marker.
@@ -196,6 +229,9 @@ class Service:
         self.clock = clock
         # Replaced in tests so reader-mode fetches need no network.
         self.reader_fetcher = reader.fetch_page
+        self.picture_fetcher = reader.fetch_picture
+        # Pictures added on the Instant tab, by id.
+        self.uploads = pictures.Uploads()
         # Fetched pages by id, so a print matches its preview exactly
         # without sending the whole article back from the browser.
         self._reader_pages: OrderedDict[str, list] = OrderedDict()
@@ -228,6 +264,7 @@ class Service:
         )
         self.printer.on_result = self.runner.note_print
         set_wide_margins(self.printer.jobs.wide_margins())
+        set_image_settings(dither.Settings.from_dict(config.snapshot()["images"]))
         self._descriptions = {
             module_id: describe(module) for module_id, module in registry.items()
         }
@@ -285,21 +322,56 @@ class Service:
 
     def instant_preview(self, body: Any) -> dict[str, Any]:
         """The image an instant print would produce, as a PNG data URL."""
-        image = render_image(instant_receipt(body), self._width_px())
+        receipt, stats = self._instant_receipt(body)
+        image = render_image(receipt, self._width_px())
         return {
             "png": _png_url(image),
             "height_px": image.height,
             "paper_mm": round(image.height / DOTS_PER_MM),
-            "chars": len(body["text"]),
+            "chars": len(body.get("text", "")),
+            "pictures": _picture_note(stats),
         }
 
     def instant_print(self, body: Any) -> dict[str, Any]:
-        image = render_image(instant_receipt(body), self._width_px())
+        receipt, stats = self._instant_receipt(body)
+        image = render_image(receipt, self._width_px())
         job = self.printer.submit(
             image, "instant", manual=True, approved=_confirmed(body)
         )
-        module_log(f"instant print queued: {len(body['text'])} characters")
+        pictures_note = f", {stats.loaded} picture(s)" if stats.loaded else ""
+        module_log(
+            f"instant print queued: {len(body.get('text', ''))} characters"
+            + pictures_note
+        )
         return {"ok": True, "job": job}
+
+    def _instant_receipt(self, body: Any) -> tuple[Receipt, pictures.Stats]:
+        """Instant text with its pictures: Markdown images fetched, then the
+        added pictures (``pictures``, ids from :meth:`add_picture`)."""
+        elements, style = instant_elements(body)
+        try:
+            added = [self.uploads.get(key) for key in _picture_ids(body)]
+        except pictures.PictureError as exc:
+            raise InvalidRequest(str(exc)) from exc
+        elements, stats = pictures.resolve(
+            elements, self.picture_fetcher, log=module_log
+        )
+        stats.found += len(added)
+        stats.loaded += len(added)
+        elements += added
+        if not elements:
+            raise InvalidRequest("add some text or a picture to print")
+        return Receipt("", tuple(elements), **style), stats
+
+    def add_picture(self, body: Any) -> dict[str, Any]:
+        """Keep a picture for Instant prints; returns its ``id``."""
+        data = body.get("data") if isinstance(body, dict) else None
+        try:
+            key, picture = self.uploads.add(data)
+        except pictures.PictureError as exc:
+            raise InvalidRequest(str(exc)) from exc
+        source = dither.decode_picture(picture.data)
+        return {"id": key, "width": source.width, "height": source.height}
 
     def reader_fetch(self, body: Any) -> dict[str, Any]:
         """Fetch a web page and lay out all of it, reader-mode style.
@@ -310,13 +382,19 @@ class Service:
         if not isinstance(body, dict):
             raise InvalidRequest("body must be an object")
         print_style(body)  # validate before fetching
+        want_pictures = body.get("pictures", True)
+        if not isinstance(want_pictures, bool):
+            raise InvalidRequest("pictures must be true or false")
         try:
             page = self.reader_fetcher(body.get("url"))
-            article = reader.extract(page.html, page.url)
+            article = reader.extract(page.html, page.url, pictures=want_pictures)
         except reader.ReaderError as exc:
             raise InvalidRequest(str(exc)) from exc
         total = sum(size_of(element) for element in article.body)
         elements = article.elements(truncate(article.body, READER_MAX_CHARS))
+        elements, stats = pictures.resolve(
+            elements, self.picture_fetcher, log=module_log
+        )
         receipt = self._reader_receipt(elements, body)
         module_log(f"reader fetched {page.url}: {total} characters")
         image = render_image(receipt, self._width_px())
@@ -334,6 +412,7 @@ class Service:
             "png": _png_url(image),
             "height_px": image.height,
             "paper_mm": round(image.height / DOTS_PER_MM),
+            "pictures": _picture_note(stats),
         }
 
     def reader_print(self, body: Any) -> dict[str, Any]:
@@ -356,6 +435,7 @@ class Service:
     # -- images --------------------------------------------------------
     def set_images(self, patch: Any) -> dict[str, Any]:
         images = self.config.update_images(patch)
+        set_image_settings(dither.Settings.from_dict(images))
         module_log("image settings updated")
         return images
 

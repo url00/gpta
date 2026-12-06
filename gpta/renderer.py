@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any
 
 import segno
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from . import dither
 from .blocks import (
     KINDS,
     LAYOUTS,
@@ -38,6 +39,7 @@ from .blocks import (
     Element,
     Heading,
     KeyValue,
+    Picture,
     QrCode,
     QrItem,
     Rule,
@@ -428,6 +430,11 @@ def _plain_text(element: Any, width: int) -> list[str]:
             fill = "#" * round(bar_w * _bar_fraction(bar.value, top))
             lines.append(f"{label} {fill.ljust(bar_w)} {value.rjust(value_w)}".rstrip())
         return lines + [""]
+    if isinstance(element, Picture):
+        label = f"[picture: {element.caption}]" if element.caption else "[picture]"
+        return [_align(line, width, "center") for line in wrap_text(label, width)] + [
+            ""
+        ]
     if isinstance(element, Ruler):
         return ["".join("|" if i % 10 == 0 else "." for i in range(width))]
     raise TypeError(f"cannot render {type(element).__name__}")
@@ -545,6 +552,50 @@ def side_margin(width_px: int) -> int:
     margin = WIDE_MARGIN_PX[max(fitting) if fitting else min(WIDE_MARGIN_PX)]
     # Never give the notes more than half the paper.
     return min(margin, width_px // 4)
+
+
+# How pictures become dots: the operator's image settings, process-wide
+# like the margins, set by the service at start and whenever they change.
+_image_settings = dither.Settings()
+#: Tallest a picture prints, in dots (about 30 cm); taller ones print
+#: narrower so they fit.
+PICTURE_MAX_HEIGHT = 2400
+
+
+def set_image_settings(settings: dither.Settings) -> None:
+    global _image_settings
+    _image_settings = settings
+
+
+def image_settings() -> dither.Settings:
+    return _image_settings
+
+
+@lru_cache(maxsize=16)
+def _picture_source(data: str) -> Image.Image | None:
+    try:
+        return dither.decode_picture(data)
+    except ValueError:
+        return None
+
+
+@lru_cache(maxsize=64)
+def _picture_dots(data: str, width: int, settings: dither.Settings) -> Image.Image:
+    """A picture dithered ``width`` dots wide, as a mask (255 = burn).
+    Cached, since a preview and its print render the same pictures and
+    error diffusion takes a while."""
+    dots = dither.dither(_picture_source(data), width, settings)
+    return ImageOps.invert(dots.convert("L"))
+
+
+def picture_width(source: Image.Image, room: int) -> int:
+    """How wide a picture prints in ``room`` dots: across the room, but
+    small pictures at no more than twice their size, and none taller than
+    :data:`PICTURE_MAX_HEIGHT`."""
+    width = min(room, source.width * 2)
+    if width * source.height > PICTURE_MAX_HEIGHT * source.width:
+        width = PICTURE_MAX_HEIGHT * source.width // source.height
+    return max(1, width)
 
 
 def _line_height(face: ImageFont.FreeTypeFont) -> int:
@@ -815,10 +866,26 @@ def _layout_block(out: _Layout, element: Any) -> None:
         _layout_qr(out, element)
     elif isinstance(element, QrItem):
         _layout_qr_item(out, element)
+    elif isinstance(element, Picture):
+        _layout_picture(out, element)
     elif isinstance(element, Ruler):
         _layout_ruler(out)
     else:
         raise TypeError(f"cannot render {type(element).__name__}")
+
+
+def _layout_picture(out: _Layout, element: Picture) -> None:
+    source = _picture_source(element.data)
+    if source is None:  # unreadable data: say so rather than fail the receipt
+        out.text("[picture]", out.theme.small, align="center")
+    else:
+        width = picture_width(source, out.inner)
+        mask = _picture_dots(element.data, width, _image_settings)
+        left = out.left + (out.inner - width) // 2
+        out.add(mask.height, lambda draw, y: draw.bitmap((left, y), mask, fill=0))
+    if element.caption:
+        out.add(out.gap // 2)
+        out.text(element.caption, out.theme.small, align="center")
 
 
 # A QR code aims for about this wide (25 mm at 203 dpi) with modules of
@@ -1078,7 +1145,7 @@ def _render(
 
 
 def _full_width(element: Any) -> bool:
-    if isinstance(element, (Heading, Rule, Ruler, QrCode, QrItem)):
+    if isinstance(element, (Heading, Rule, Ruler, QrCode, QrItem, Picture)):
         return True
     return isinstance(element, Text) and element.align != "left"
 

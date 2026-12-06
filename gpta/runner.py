@@ -14,6 +14,7 @@ from typing import Any
 
 from PIL import Image
 
+from . import pictures as pictures_module
 from . import reader
 from .blocks import Block, Document, Element
 from .cache import Cache
@@ -72,38 +73,49 @@ class PageReader:
     def __init__(self, runner: ModuleRunner):
         self._runner = runner
 
-    def read(self, url: str) -> Reading:
-        """Download ``url`` and return the article with what it is made of."""
+    def read(self, url: str, *, pictures: bool = False) -> Reading:
+        """Download ``url`` and return the article with what it is made of.
+        With ``pictures``, its pictures are fetched and kept in the blocks
+        (slower: only for an article about to print)."""
         try:
             page = self._runner.page_fetcher(url)
         except reader.ReaderError as exc:
             raise FetchError(str(exc)) from exc
-        return self.read_html(page.html, page.url)
+        return self.read_html(page.html, page.url, pictures=pictures)
 
-    def read_html(self, html: str, url: str, title: str = "") -> Reading:
+    def read_html(
+        self, html: str, url: str, title: str = "", *, pictures: bool = False
+    ) -> Reading:
         """The same for ``html`` (a page or a fragment). ``url`` is where it
         came from; ``title`` replaces the page's own."""
         try:
-            article = reader.extract(html, url)
+            article = reader.extract(html, url, pictures=pictures)
         except reader.ReaderError as exc:
             raise FetchError(str(exc)) from exc
         if title:
             article = dataclasses.replace(article, title=title)
+        blocks = article.elements(truncate(article.body, SELECT_MAX_CHARS))
+        if pictures:
+            blocks, _stats = pictures_module.resolve(
+                blocks, self._runner.picture_fetcher, log=module_log
+            )
         return Reading(
-            tuple(article.elements(truncate(article.body, SELECT_MAX_CHARS))),
+            tuple(blocks),
             article.words,
             article.code_words,
             article.table_rows,
             article.media,
         )
 
-    def article(self, url: str) -> list[Element]:
+    def article(self, url: str, *, pictures: bool = False) -> list[Element]:
         """Just the blocks of :meth:`read`."""
-        return list(self.read(url).blocks)
+        return list(self.read(url, pictures=pictures).blocks)
 
-    def html(self, html: str, url: str, title: str = "") -> list[Element]:
+    def html(
+        self, html: str, url: str, title: str = "", *, pictures: bool = False
+    ) -> list[Element]:
         """Just the blocks of :meth:`read_html`."""
-        return list(self.read_html(html, url, title).blocks)
+        return list(self.read_html(html, url, title, pictures=pictures).blocks)
 
 
 class _Abandoned(ModuleTimeout):
@@ -229,6 +241,7 @@ class ModuleRunner:
         self.selections = SelectionStore(self.db, clock)
         # Replaced in tests so ctx.reader needs no network.
         self.page_fetcher = reader.fetch_page
+        self.picture_fetcher = reader.fetch_picture
         self._select_workers: list[threading.Thread] = []
         self._lock = threading.RLock()
         self._runtime = {module_id: ModuleRuntime() for module_id in registry}

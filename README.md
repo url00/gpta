@@ -81,7 +81,7 @@ next start and forget its saved state.
 | Module | Interval | Limits | Options |
 |---|---|---|---|
 | `affirmations` | 5 minutes | 500 chars | auto print before work, time zone, include date |
-| `hackernews` | 7 days | 10 items, 3000 chars | window days, min score, scan limit (60), only text articles, shortest article, paper estimates, comments (threads, replies, longest reply) |
+| `hackernews` | 7 days | 10 items, 3000 chars | window days, min score, scan limit (60), only text articles, shortest article, paper estimates, pictures, comments (threads, replies, longest reply) |
 | `weather` | 5 minutes | 3000 chars | auto print before work, time zone, latitude, longitude, units, 12/24-hour, alerts |
 
 - **Daily Affirmation** picks one line per day from
@@ -109,7 +109,10 @@ next start and forget its saved state.
   - Each row says roughly how much paper the article, and separately the
     comments, would use with the module's current size and layout ("Show
     paper estimates"). The comments estimate costs one request per comment
-    shown, for every listed story.
+    shown, for every listed story. The article estimate leaves out pictures,
+    which are fetched only when the article prints.
+  - With "Print pictures" on (the default) a scanned article prints with
+    its pictures, like the web page tab (see Image printing).
 - **Before work time** (Settings tab, 08:00 by default) is when you leave
   for work. Daily Affirmation and Weather each have an **Auto print before
   work** switch: when it is on, the module makes its daily print at the
@@ -229,6 +232,24 @@ prints the same sample under each method; **Your own picture** dithers an
 uploaded picture (shrunk in the browser to twice the paper width first).
 Previews use the form as it is; **Save settings** keeps it.
 
+Instant prints and web pages print pictures with these settings:
+
+- **Instant:** **Add pictures**, or paste or drop them into the text box;
+  they print after the text, up to 10. In Markdown, an image link on a line
+  of its own (`![alt](https://...)`, its title as a caption) prints the
+  picture. Pictures are kept on the server until a restart (the console
+  sends them again if needed) and not saved with the draft.
+- **Web pages:** the article's pictures print where they appear, with
+  figure captions, unless **Pictures** is unticked. Lazy-loaded pictures
+  and `srcset` are understood; icons, SVGs and pictures under 32 pixels are
+  left out, and at most 30 are taken from a page. They are fetched three at
+  a time from public addresses only (the same checks as the page itself),
+  up to 8 MB and 10 seconds each and 30 seconds in all; one that fails is
+  left out and counted in the summary.
+
+Each picture prints across the width, a small one at no more than twice its
+size, and at most 30 cm tall.
+
 ## Security
 
 **GPTA has no authentication.** Anywhere beyond loopback it must sit behind an
@@ -253,9 +274,10 @@ limits.
 | PATCH | `/api/modules/<id>` | Update `enabled`, `interval_seconds`, `limits`, `options`, `style` (`size` and `layout`, each `default` or a value) |
 | POST | `/api/modules/<id>/run` | Run now; queues a print if auto-print is on (`queued`, `job`) |
 | PATCH | `/api/printer` | Update printer settings |
-| POST | `/api/instant/preview` | Image of `{"text", "size", "layout", "format"}` as an instant print would draw it (`png` data URL), with `chars` and `paper_mm` (paper length) |
-| POST | `/api/instant/print` | Print `{"text", "size", "layout", "format"}` once; text up to 150,000 characters (requests up to 1 MB). `format` is `plain` (default) or `markdown`: headings, lists, task lists, quotes, code, tables, rules and **bold**. `size` (here and for web pages) is `tiny`, `small`, `compact`, `body`, `large` or `huge`: 12–36 px body text. `layout` (both too) is `single`, `double` (two columns with a centre rule) or `triple` (three, no rules): columns are split between lines, in bands of at most about 15 cm, with headings, rules and a web page's header kept full width |
-| POST | `/api/reader/fetch` | Fetch `{"url", "size", "layout"}` reader-mode style and lay out the whole page. Returns an `id` for printing, a `png` preview, `chars` (characters that will print), `total` (the page's characters; more than `chars` only past the 150,000 safety cap) and `paper_mm` (paper length). Public http(s) sites only |
+| POST | `/api/instant/preview` | Image of `{"text", "size", "layout", "format", "pictures"}` as an instant print would draw it (`png` data URL), with `chars`, `paper_mm` (paper length) and `pictures` (`found`, `printed`, `failed`). `pictures` is a list of ids from `/api/pictures`; text may be empty when there are pictures |
+| POST | `/api/pictures` | Keep a picture for Instant prints: `{"data"}` is a `data:` URL, up to 768 KB. Returns its `id`, `width` and `height`. The newest 24 are kept, until a restart; an unknown id answers 400 "no longer loaded" |
+| POST | `/api/instant/print` | Print `{"text", "size", "layout", "format", "pictures"}` once; text up to 150,000 characters (requests up to 1 MB). `format` is `plain` (default) or `markdown`: headings, lists, task lists, quotes, code, tables, rules and **bold**. `size` (here and for web pages) is `tiny`, `small`, `compact`, `body`, `large` or `huge`: 12–36 px body text. `layout` (both too) is `single`, `double` (two columns with a centre rule) or `triple` (three, no rules): columns are split between lines, in bands of at most about 15 cm, with headings, rules and a web page's header kept full width |
+| POST | `/api/reader/fetch` | Fetch `{"url", "size", "layout", "pictures"}` reader-mode style and lay out the whole page, with its pictures unless `"pictures": false`. Returns an `id` for printing, a `png` preview, `chars` (characters that will print), `total` (the page's characters; more than `chars` only past the 150,000 safety cap), `paper_mm` (paper length) and `pictures` (`found`, `printed`, `failed`). Public http(s) sites only |
 | POST | `/api/reader/print` | Print `{"id", "size", "layout"}` from a recent fetch, exactly as previewed. The last 8 fetches are kept, until a restart |
 | POST | `/api/printer/test` | Queue a test page |
 | PATCH | `/api/images` | Update the image settings: `algorithm` (`halftone`, `bayer`, `floyd_steinberg`, `atkinson`, `stucki`, `threshold`), `auto_levels`, `brightness` and `contrast` (−100–100), `gamma` (0.3–3), `sharpen` (0–300 %), `halftone_cell` (3–12 dots), `halftone_angle` (45 or 0), `serpentine`, `diffusion` (0–100 %), `threshold` (1–254). `/api/state` has them as `images`, with `image_defaults` |

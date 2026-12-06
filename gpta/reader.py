@@ -27,16 +27,23 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 from . import __version__
-from .blocks import QR_MAX_CHARS, Element, Heading, QrCode, Rule, Text
+from .blocks import QR_MAX_CHARS, Element, Heading, PictureRef, QrCode, Rule, Text
 
 MAX_PAGE_BYTES = 3_000_000
 MAX_REDIRECTS = 5
 FETCH_TIMEOUT = 15.0
+MAX_PICTURE_BYTES = 8_000_000
+PICTURE_TIMEOUT = 10.0
 HTML_TYPES = ("text/html", "application/xhtml+xml")
 
 
 class ReaderError(Exception):
-    """The page could not be fetched or holds no readable text."""
+    """The page could not be fetched or holds no readable text. ``status``
+    is the HTTP status, when the site answered with an error."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 # -- fetching -----------------------------------------------------------
@@ -155,34 +162,64 @@ def _resolve_public(host: str) -> None:
 
 def fetch_page(url: str, *, timeout: float = FETCH_TIMEOUT) -> Page:
     """Download an HTML page from a public address."""
+    final, raw, headers = _fetch(
+        url,
+        "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+        lambda ctype: ctype in HTML_TYPES,
+        "not a web page",
+        MAX_PAGE_BYTES,
+        timeout,
+        "page",
+    )
+    return Page(final, _decode(raw, headers.get_content_charset()))
+
+
+def fetch_picture(url: str, *, timeout: float = PICTURE_TIMEOUT) -> bytes:
+    """Download a picture from a public address, with the same protections
+    as :func:`fetch_page`. Raises ReaderError, also for one over
+    :data:`MAX_PICTURE_BYTES`."""
+    _final, raw, _headers = _fetch(
+        url,
+        "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+        lambda ctype: ctype.startswith("image/") and ctype != "image/svg+xml",
+        "not a picture GPTA can print",
+        MAX_PICTURE_BYTES + 1,
+        timeout,
+        "picture",
+    )
+    if len(raw) > MAX_PICTURE_BYTES:
+        raise ReaderError("picture is too large")
+    return raw
+
+
+def _fetch(url, accept, wanted, unwanted, max_bytes, timeout, what):
+    """``(final URL, body, headers)`` of a GET from a public address."""
     url = check_url(url)
     _resolve_public(urllib.parse.urlsplit(url).hostname)
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": f"Mozilla/5.0 (compatible; gpta/{__version__} reader)",
-            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "Accept": accept,
         },
     )
     try:
         with _opener().open(request, timeout=timeout) as resp:
             ctype = resp.headers.get_content_type()
-            if ctype not in HTML_TYPES:
-                raise ReaderError(f"not a web page ({ctype})")
-            raw = resp.read(MAX_PAGE_BYTES)
-            charset = resp.headers.get_content_charset()
-            final = resp.geturl()
+            if not wanted(ctype):
+                raise ReaderError(f"{unwanted} ({ctype})")
+            raw = resp.read(max_bytes)
+            return resp.geturl(), raw, resp.headers
     except ReaderError:
         raise
     except urllib.error.HTTPError as exc:
-        raise ReaderError(f"the site answered HTTP {exc.code}") from exc
+        raise ReaderError(f"the site answered HTTP {exc.code}", exc.code) from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         inner = _unwrap(exc)
         if inner is not None:
             raise inner from exc
         reason = getattr(exc, "reason", exc)
-        raise ReaderError(f"could not fetch the page: {reason}") from exc
-    return Page(final, _decode(raw, charset))
+        raise ReaderError(f"could not fetch the {what}: {reason}") from exc
 
 
 def _decode(raw: bytes, charset: str | None) -> str:
@@ -293,8 +330,8 @@ class _TreeBuilder(HTMLParser):
         self.current.children.append(data)
 
 
-def _junk(node: Node) -> bool:
-    if node.tag in DROP:
+def _junk(node: Node, keep: frozenset[str] = frozenset()) -> bool:
+    if node.tag in DROP and node.tag not in keep:
         return True
     attrs = node.attrs
     if "hidden" in attrs or attrs.get("aria-hidden") == "true":
@@ -344,13 +381,109 @@ def _count_media(node: Node, inline: bool = False) -> int:
     return total
 
 
-def _prune(node: Node) -> None:
+def _prune(node: Node, keep: frozenset[str] = frozenset()) -> None:
     node.children = [
-        child for child in node.children if isinstance(child, str) or not _junk(child)
+        child
+        for child in node.children
+        if isinstance(child, str) or not _junk(child, keep)
     ]
     for child in node.children:
         if isinstance(child, Node):
-            _prune(child)
+            _prune(child, keep)
+
+
+# -- pictures -----------------------------------------------------------
+#: Tags kept when pictures are wanted (otherwise dropped as non-text).
+PICTURE_TAGS = frozenset({"figure", "picture"})
+#: Most pictures taken from one page.
+MAX_PICTURES = 30
+# Attributes that hold the real picture when a page loads them lazily,
+# best first; plain ``src`` is often a placeholder then.
+_SRCSETS = ("data-srcset", "srcset")
+_SRCS = ("data-src", "data-lazy-src", "data-original", "data-url", "src")
+#: A srcset width that is plenty for 576 dots, for pages offering several.
+_WANTED_W = 800
+
+
+def _best_from_srcset(srcset: str) -> str:
+    """The candidate of a ``srcset`` that suits the paper: the smallest at
+    least :data:`_WANTED_W` wide (or the largest, if none is), or the 2x."""
+    widths: list[tuple[float, str]] = []
+    densities: list[tuple[float, str]] = []
+    for url, descriptor in _srcset_candidates(srcset):
+        unit = descriptor[-1:]
+        try:
+            value = float(descriptor[:-1]) if unit in ("w", "x") else 1.0
+        except ValueError:
+            continue
+        (widths if unit == "w" else densities).append((value, url))
+    if widths:
+        big = sorted(w for w in widths if w[0] >= _WANTED_W)
+        return (big[0] if big else max(widths))[1]
+    if densities:
+        two = [d for d in densities if d[0] == 2]
+        return (two[0] if two else max(densities))[1]
+    return ""
+
+
+def _srcset_candidates(srcset: str) -> list[tuple[str, str]]:
+    """``(url, descriptor)`` pairs, split the way browsers do: a URL runs to
+    the next space (so it may hold commas) unless it ends in a comma."""
+    out = []
+    at, length = 0, len(srcset)
+    while at < length:
+        while at < length and (srcset[at].isspace() or srcset[at] == ","):
+            at += 1
+        start = at
+        while at < length and not srcset[at].isspace():
+            at += 1
+        url = srcset[start:at]
+        if not url:
+            break
+        descriptor = ""
+        if url.endswith(","):
+            url = url.rstrip(",")
+        else:
+            start = at
+            while at < length and srcset[at] != ",":
+                at += 1
+            descriptor = srcset[start:at].strip()
+        out.append((url, descriptor.split()[0] if descriptor else ""))
+    return out
+
+
+def _picture_url(node: Node, base: str) -> str:
+    """The address of an ``img``'s picture, or "" for one not worth
+    fetching (an SVG, a tiny placeholder, no address)."""
+    attrs = node.attrs
+    candidates = [_best_from_srcset(attrs.get(name, "")) for name in _SRCSETS]
+    candidates += [attrs.get(name, "").strip() for name in _SRCS]
+    for url in candidates:
+        if not url:
+            continue
+        if url.startswith("data:"):
+            # Lazy-loading placeholders are tiny inline GIFs or SVGs.
+            if len(url) < 400 or url.startswith("data:image/svg"):
+                continue
+            return url
+        url = urllib.parse.urljoin(base, url)
+        if urllib.parse.urlsplit(url).path.lower().endswith(".svg"):
+            return ""
+        if urllib.parse.urlsplit(url).scheme in ("http", "https"):
+            return url
+    return ""
+
+
+def _pictures_in(node: Node, base: str) -> list[PictureRef]:
+    """Pictures inside ``node``, in page order, icons left out."""
+    found = []
+    for item in _walk(node):
+        if item.tag != "img" or _icon(item, inline=False):
+            continue
+        url = _picture_url(item, base)
+        if url:
+            found.append(PictureRef(url))
+    return found
 
 
 def _text(node: Node | str, *, raw: bool = False) -> str:
@@ -426,8 +559,21 @@ def _content_root(root: Node) -> Node:
     return bodies[0] if bodies else root
 
 
-def _emit(node: Node, out: list[Element], title: str) -> None:
+def _emit(node: Node, out: list[Element], title: str, base: str = "") -> None:
+    """Append ``node``'s blocks to ``out``. With a ``base`` URL, pictures
+    are kept too, as :class:`PictureRef` for the caller to fetch."""
     tag = node.tag
+    if base and tag == "figure":
+        found = _pictures_in(node, base)
+        caption = _squash(
+            " ".join(_text(item) for item in _walk(node) if item.tag == "figcaption")
+        )
+        if found:
+            found[-1] = PictureRef(found[-1].url, caption)
+            out.extend(found)
+        elif caption:
+            out.append(Text(caption, size="small"))
+        return
     if tag in ("h1", "h2"):
         text = _squash(_text(node))
         if text and text.casefold() != title.casefold():
@@ -442,6 +588,8 @@ def _emit(node: Node, out: list[Element], title: str) -> None:
         text = _squash(_text(node))
         if text:
             out.append(Text(text, size="small" if tag == "figcaption" else "body"))
+        if base:
+            out.extend(_pictures_in(node, base))
         return
     if tag == "pre":
         text = _text(node, raw=True).strip("\n")
@@ -481,13 +629,30 @@ def _emit(node: Node, out: list[Element], title: str) -> None:
     for child in node.children:
         if isinstance(child, str) or child.tag not in BLOCK_TAGS:
             loose.append(_text(child))
+            found = (
+                _pictures_in(child, base) if base and isinstance(child, Node) else []
+            )
+            if not found:
+                continue
+            if child.tag == "figure":  # a figure nested in inline markup
+                found = []
+                loose.pop()
+                _flush_loose(loose, out)
+                _emit(child, out, title, base)
+                continue
+            _flush_loose(loose, out)
+            out.extend(found)
             continue
-        if _squash("".join(loose)):
-            out.append(Text(_squash("".join(loose))))
-        loose = []
-        _emit(child, out, title)
+        _flush_loose(loose, out)
+        _emit(child, out, title, base)
+    _flush_loose(loose, out)
+
+
+def _flush_loose(loose: list[str], out: list[Element]) -> None:
+    """Emit text gathered between blocks as a paragraph, and clear it."""
     if _squash("".join(loose)):
         out.append(Text(_squash("".join(loose))))
+    loose.clear()
 
 
 @dataclass(frozen=True)
@@ -535,8 +700,12 @@ def clean_title(title: str, site: str) -> str:
     return title
 
 
-def extract(html: str, url: str) -> Article:
-    """Reduce an HTML page to an :class:`Article`; raises ReaderError if empty."""
+def extract(html: str, url: str, *, pictures: bool = False) -> Article:
+    """Reduce an HTML page to an :class:`Article`; raises ReaderError if empty.
+
+    With ``pictures``, the article's pictures stay in its body as
+    :class:`PictureRef` (at most :data:`MAX_PICTURES`), for the caller to
+    fetch; without, they are left out (and counted in ``media``)."""
     builder = _TreeBuilder()
     builder.feed(html)
     builder.close()
@@ -551,10 +720,20 @@ def extract(html: str, url: str) -> Article:
         byline = ""
     root = builder.root
     _count_media(root)
-    _prune(root)
+    _prune(root, PICTURE_TAGS if pictures else frozenset())
     body: list[Element] = []
     content = _content_root(root)
-    _emit(content, body, title)
+    _emit(content, body, title, url if pictures else "")
+    if pictures:
+        kept = 0
+        trimmed: list[Element] = []
+        for block in body:
+            if isinstance(block, PictureRef):
+                kept += 1
+                if kept > MAX_PICTURES:
+                    continue
+            trimmed.append(block)
+        body = trimmed
     if not any(isinstance(b, Text) for b in body):
         raise ReaderError("no readable text found on the page")
     nodes = list(_walk(content))
