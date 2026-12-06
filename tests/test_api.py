@@ -407,6 +407,61 @@ class ApiTests(unittest.TestCase):
         status, _, _ = self.request("POST", "/api/printer/test", {})
         self.assertEqual(status, 409)
 
+    def test_image_settings_and_test_prints(self):
+        import base64
+        from unittest.mock import patch
+
+        state = json.loads(self.request("GET", "/api/state")[1])
+        self.assertEqual(state["images"], state["image_defaults"])
+        status, body = self.json("PATCH", "/api/images", {"algorithm": "stucki"})
+        self.assertEqual((status, body["images"]["algorithm"]), (200, "stucki"))
+        status, body = self.json("PATCH", "/api/images", {"gamma": 0})
+        self.assertEqual(status, 400)
+        self.assertIn("gamma", body["error"])
+
+        # Previews use unsaved settings over the saved ones.
+        status, chart = self.json(
+            "POST", "/api/images/test", {"settings": {"algorithm": "bayer"}}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(chart["png"].startswith("data:image/png;base64,"))
+        self.assertNotIn("job", chart)
+        self.assertEqual(chart["paper_mm"], round(chart["height_px"] / 8))
+        status, compare = self.json("POST", "/api/images/test", {"image": "compare"})
+        self.assertGreater(compare["height_px"], chart["height_px"])
+        self.assertEqual(
+            self.store.snapshot()["images"]["algorithm"], "stucki"
+        )  # previews never save
+
+        buffer = io.BytesIO()
+        Image.new("RGBA", (300, 600), (0, 0, 255, 128)).save(buffer, "PNG")
+        picture = (
+            "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+        )
+        status, upload = self.json(
+            "POST", "/api/images/test", {"image": "upload", "upload": picture}
+        )
+        self.assertEqual(status, 200)
+        self.assertGreater(upload["height_px"], 1152)  # 576 wide, twice as tall
+        for bad in (
+            {"image": "upload"},
+            {"image": "poster"},
+            {"settings": {"diffusion": 101}},
+            {"settings": "fast"},
+        ):
+            with self.subTest(bad):
+                status, _ = self.json("POST", "/api/images/test", bad)
+                self.assertEqual(status, 400)
+
+        # Printing while the printer is off is refused; once on, it queues.
+        status, _ = self.json("POST", "/api/images/test", {"print": True})
+        self.assertEqual(status, 409)
+        self.request("PATCH", "/api/printer", {"enabled": True})
+        with patch("gpta.printing.transport.send_to_device"):
+            self.service.printer.pause()
+            status, printed = self.json("POST", "/api/images/test", {"print": True})
+            self.assertEqual((status, printed["job"]["state"]), (200, "pending"))
+
     def test_instant_preview_and_print(self):
         status, body, _ = self.request(
             "POST", "/api/instant/preview", {"text": "héllo — wörld", "size": "huge"}

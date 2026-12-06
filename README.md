@@ -197,6 +197,38 @@ size and column layout of module receipts. Each module card has its own
 module itself asks for; "Use default" leaves the choice to the module, then
 to the printer default. Changes apply from the module's next run.
 
+### Image printing
+
+Pictures are turned into printable dots by `gpta/dither.py`, set on the
+**Settings** tab (`images` in `config.json`). Colour and transparency are
+fine: transparent areas print as paper, and colours turn grey by lightness.
+The picture is scaled to its printed size first, then dithered by one of:
+
+| Method | Looks like | Best for |
+|---|---|---|
+| Halftone dots (default) | round dots on a 45° grid, like newsprint | photos; robust on thermal paper |
+| Ordered (Bayer 8x8) | a fine, even crosshatch | flat shading, quick previews |
+| Floyd-Steinberg | scattered dots, the most detail | detailed pictures, if single dots print well |
+| Atkinson | scattered dots, clean highlights and shadows | high-contrast pictures, screenshots |
+| Stucki | scattered dots, smoother | soft gradients (slowest, about half a second) |
+| Threshold | black or white, no dithering | line art and text |
+
+Halftone's **Dot cell** trades detail for shades: 4 dots gives 36 lines per
+inch and 65 shades, 3 gives 48 lpi and 37 shades. Error diffusion has
+**Diffusion** (pass on less of the error for cleaner highlights) and
+**Serpentine scan**. Every method shares **Auto levels**, **Brightness**,
+**Contrast**, **Gamma** and **Sharpen**.
+
+Dots are counted in reflected light, so at gamma 1 a grey that reflects half
+the light burns half the dots. Thermal dots spread as they burn, so prints
+come out darker than the preview; the default gamma, 1.8, lightens for that.
+To tune it, print the **Test chart** (a ramp, a step wedge labelled in
+% black, a shaded ball, a colour field and fine rings) and raise or lower
+gamma until the steps look like their labels. **Every method side by side**
+prints the same sample under each method; **Your own picture** dithers an
+uploaded picture (shrunk in the browser to twice the paper width first).
+Previews use the form as it is; **Save settings** keeps it.
+
 ## Security
 
 **GPTA has no authentication.** Anywhere beyond loopback it must sit behind an
@@ -226,6 +258,8 @@ limits.
 | POST | `/api/reader/fetch` | Fetch `{"url", "size", "layout"}` reader-mode style and lay out the whole page. Returns an `id` for printing, a `png` preview, `chars` (characters that will print), `total` (the page's characters; more than `chars` only past the 150,000 safety cap) and `paper_mm` (paper length). Public http(s) sites only |
 | POST | `/api/reader/print` | Print `{"id", "size", "layout"}` from a recent fetch, exactly as previewed. The last 8 fetches are kept, until a restart |
 | POST | `/api/printer/test` | Queue a test page |
+| PATCH | `/api/images` | Update the image settings: `algorithm` (`halftone`, `bayer`, `floyd_steinberg`, `atkinson`, `stucki`, `threshold`), `auto_levels`, `brightness` and `contrast` (−100–100), `gamma` (0.3–3), `sharpen` (0–300 %), `halftone_cell` (3–12 dots), `halftone_angle` (45 or 0), `serpentine`, `diffusion` (0–100 %), `threshold` (1–254). `/api/state` has them as `images`, with `image_defaults` |
+| POST | `/api/images/test` | Render a test print from `{"image", "settings", "upload"}`: `image` is `chart` (default), `compare` (every method) or `upload` (`upload` a picture as a `data:` URL, up to 768 KB); `settings` are unsaved changes to preview. Returns `png`, `height_px`, `paper_mm`; `"print": true` also prints it |
 | PATCH | `/api/server` | Update `public_url`, the address printed QR selection codes link to (`""` clears it), or `before_work_time` (`"HH:MM"`, 24-hour). Other server settings need a restart |
 | GET | `/s/<token>` | A scanned QR selection code: runs the module's `on_select()` for that item and prints the result; answers with a small HTML page. Repeats within 30 seconds are ignored; `410` once expired |
 | GET | `/api/selections` | `public_url` and the 50 newest selection codes: `path`, `module`, `title`, `expires_at`, `expired`, `use_count`, `last_used_at`, `last_result` |

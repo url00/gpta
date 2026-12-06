@@ -278,3 +278,32 @@ is a host feature (`gpta/selections.py`, `ctx.selections`,
 **Revisit when** a selection needs input beyond "this one" (a quantity, a
 text reply): that wants a small form page and a POST, not more GET routes.
 
+## 14. Dithering pictures
+
+**Decision (2026-12-06):** pictures are dithered by `gpta/dither.py` with
+Pillow alone (no NumPy). The default is a clustered-dot halftone at 45°, and
+dots are counted in linear light with a gamma control for dot gain.
+
+- **Clustered dots by default.** A thermal head burns a single isolated dot
+  less reliably than a group, and burnt dots spread. Error diffusion
+  (Floyd-Steinberg, Atkinson, Stucki) shows more detail on screen but
+  leans on isolated dots, so it is offered, not the default; the console's
+  comparison print exists to settle this on the real printer.
+- **Linear light, encoded grey.** The image stays 8-bit encoded grey; the
+  conversion to reflected light is folded into the ordered thresholds and
+  the error-diffusion table. Converting the pixels themselves to 8-bit
+  linear light crushed the darkest fifth of a ramp to black.
+- **Gamma, not a dot-gain model.** One familiar control, defaulting to 1.8,
+  tuned against the test chart's step wedge. A measured per-printer curve
+  would be more exact but needs a densitometer or a scanner.
+- **Speed.** Ordered methods run in Pillow's C code (about 10 ms for a
+  full-width picture). Error diffusion is a Python loop: 0.2–0.5 s for a
+  576 × 700 picture, acceptable for a print; a page with many pictures
+  should prefer an ordered method or dither off the request path.
+- **The test chart is drawn in code**, so it needs no image file or licence.
+
+**Revisit when** web pages print pictures (the next step): a picture needs a
+block kind, and blocks are saved as JSON, so decide whether a block holds the
+source picture (re-dithered on render, so settings and paper width apply) or
+the dithered dots (smaller, fixed).
+

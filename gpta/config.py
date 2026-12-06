@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -13,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import dither
 from .blocks import LAYOUTS, PRINT_SIZES
 from .module_api import CORE_LIMITS_SCHEMA, Module, limits_schema
 
@@ -76,6 +78,10 @@ STYLE_CHOICES = {
     "layout": (STYLE_DEFAULT, *LAYOUTS),
 }
 PRINTER_KEYS = set(DEFAULT_PRINTER)
+#: How pictures become printable dots (see gpta/dither.py).
+IMAGES_SCHEMA = dither.SETTINGS_SCHEMA
+DEFAULT_IMAGES = dither.DEFAULT_SETTINGS
+TOP_LEVEL_KEYS = {"server", "printer", "images", "modules"}
 SERVER_KEYS = set(DEFAULT_SERVER)
 
 
@@ -98,6 +104,13 @@ def _validate_value(key: str, value: Any, schema: dict[str, Any], where: str) ->
             raise ConfigError(f"{where}.{key} must be >= {schema['min']}")
         if "max" in schema and value > schema["max"]:
             raise ConfigError(f"{where}.{key} must be <= {schema['max']}")
+    elif kind == "float":
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ConfigError(f"{where}.{key} ({label}) must be a number")
+        if "min" in schema and value < schema["min"]:
+            raise ConfigError(f"{where}.{key} must be >= {schema['min']}")
+        if "max" in schema and value > schema["max"]:
+            raise ConfigError(f"{where}.{key} must be <= {schema['max']}")
     elif kind == "bool":
         if type(value) is not bool:
             raise ConfigError(f"{where}.{key} ({label}) must be true or false")
@@ -112,7 +125,7 @@ def _validate_value(key: str, value: Any, schema: dict[str, Any], where: str) ->
         choices = [
             c["value"] if isinstance(c, dict) else c for c in schema.get("choices", [])
         ]
-        if value not in choices:
+        if type(value) is bool or value not in choices:
             raise ConfigError(f"{where}.{key} must be one of {choices!r}")
     else:  # pragma: no cover - schema is developer supplied
         raise ConfigError(f"unknown schema type for {where}.{key}: {kind!r}")
@@ -198,6 +211,8 @@ def _normalise_fields(
         except ConfigError as exc:
             reject(str(exc))
             value = defaults[key]
+        if field_schema.get("type") == "float":
+            value = float(value)
         result[key] = copy.deepcopy(value)
     return result
 
@@ -437,6 +452,20 @@ def _normalise_printer(raw: Any) -> dict[str, Any]:
     return result
 
 
+def _normalise_images(raw: Any, reject: Reject = _strict) -> dict[str, Any]:
+    return _normalise_fields(
+        IMAGES_SCHEMA, {} if raw is None else raw, DEFAULT_IMAGES, "images", reject
+    )
+
+
+def images_with(current: dict[str, Any], patch: Any) -> dict[str, Any]:
+    """``current`` image settings with ``patch`` applied, validated
+    strictly (used for saving and for unsaved previews alike)."""
+    if not isinstance(patch, dict):
+        raise ConfigError("image settings must be an object")
+    return _normalise_images({**current, **patch})
+
+
 def read_server_settings(path: Path) -> dict[str, Any]:
     """Read only the ``server`` section of a config file, with defaults.
 
@@ -492,7 +521,7 @@ class ConfigStore:
             def warn(message: str) -> None:
                 self._log.warning("config: %s; using default", message)
 
-            unknown_top = set(raw) - {"server", "printer", "modules"}
+            unknown_top = set(raw) - TOP_LEVEL_KEYS
             if unknown_top:
                 warn(f"unknown top-level keys: {', '.join(sorted(unknown_top))}")
             raw_modules = raw.get("modules", {})
@@ -521,6 +550,7 @@ class ConfigStore:
                     "printer",
                     warn,
                 ),
+                "images": _normalise_images(raw.get("images"), warn),
                 "modules": modules,
             }
             if not existed:
@@ -591,6 +621,20 @@ class ConfigStore:
             normalised = _normalise_printer(candidate)
             data = copy.deepcopy(self._data)
             data["printer"] = normalised
+            self._write(data)
+            self._data = data
+            return copy.deepcopy(normalised)
+
+    def update_images(self, patch: Any) -> dict[str, Any]:
+        """Change the image settings; any invalid value rejects the patch."""
+        if not isinstance(patch, dict):
+            raise ConfigError("images patch must be an object")
+        with self._lock:
+            if self._data is None:
+                raise RuntimeError("ConfigStore.load() must be called first")
+            normalised = images_with(self._data["images"], patch)
+            data = copy.deepcopy(self._data)
+            data["images"] = normalised
             self._write(data)
             self._data = data
             return copy.deepcopy(normalised)

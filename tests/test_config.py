@@ -201,6 +201,40 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             self.store.update_module("echo", {"limits": "nope"})
 
+    def test_image_settings(self):
+        images = self.store.snapshot()["images"]
+        self.assertEqual(images["algorithm"], "halftone")
+        self.assertEqual(images["gamma"], 1.8)
+        updated = self.store.update_images({"gamma": 2, "algorithm": "atkinson"})
+        self.assertEqual((updated["gamma"], updated["algorithm"]), (2.0, "atkinson"))
+        self.assertIsInstance(updated["gamma"], float)
+        for bad in (
+            {"gamma": 9},
+            {"gamma": "2"},
+            {"algorithm": "sepia"},
+            {"halftone_angle": 30},
+            {"halftone_angle": True},
+            {"serpentine": 1},
+            {"glitter": True},
+            [],
+        ):
+            with self.subTest(bad), self.assertRaises(ConfigError):
+                self.store.update_images(bad)
+        self.assertEqual(self.store.snapshot()["images"]["algorithm"], "atkinson")
+
+        def mutate(data):
+            data["images"]["sharpen"] = -5
+            data["images"]["glitter"] = True
+            data["images"]["contrast"] = 20
+
+        self.write_raw(mutate)
+        store, logs = self.reload()
+        images = store.snapshot()["images"]
+        self.assertEqual((images["sharpen"], images["contrast"]), (50, 20))
+        self.assertEqual(images["algorithm"], "atkinson")
+        self.assertIn("sharpen", logs)
+        self.assertIn("glitter", logs)
+
     def test_unknown_module_config_ignored(self):
         data = json.loads(self.path.read_text())
         data["modules"]["ghost"] = {"enabled": True}

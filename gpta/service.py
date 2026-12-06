@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, markdown, reader, selections
+from . import __version__, dither, imagetest, markdown, reader, selections
 from .blocks import (
     LAYOUTS,
     PRINT_SIZES,
@@ -33,7 +33,14 @@ from .blocks import (
     Text,
     size_of,
 )
-from .config import LIVE_SERVER_KEYS, PAPERS, ConfigStore
+from .config import (
+    DEFAULT_IMAGES,
+    LIVE_SERVER_KEYS,
+    PAPERS,
+    ConfigError,
+    ConfigStore,
+    images_with,
+)
 from .errors import AlreadyRunning, InvalidRequest, ModuleTimeout, NotFound
 from .http import HttpClient
 from .logbus import LogBus
@@ -346,6 +353,46 @@ class Service:
         module_log(f"reader print queued: {image.height // DOTS_PER_MM} mm")
         return {"ok": True, "job": job}
 
+    # -- images --------------------------------------------------------
+    def set_images(self, patch: Any) -> dict[str, Any]:
+        images = self.config.update_images(patch)
+        module_log("image settings updated")
+        return images
+
+    def image_test(self, body: Any) -> dict[str, Any]:
+        """A test print of the image settings: the chart, every algorithm
+        side by side, or an uploaded picture. ``settings`` (optional) are
+        unsaved changes to preview; with ``"print": true`` it prints too."""
+        if not isinstance(body, dict):
+            raise InvalidRequest("body must be an object")
+        settings = images_with(
+            self.config.snapshot()["images"], body.get("settings", {})
+        )
+        now = datetime.fromtimestamp(self.clock(), UTC)
+        try:
+            image = imagetest.page(
+                body.get("image", "chart"),
+                dither.Settings.from_dict(settings),
+                self._width_px(),
+                now,
+                body.get("upload"),
+            )
+        except ValueError as exc:  # ImageTestError, or a picture too large
+            if isinstance(exc, ConfigError):
+                raise
+            raise InvalidRequest(str(exc)) from exc
+        result: dict[str, Any] = {
+            "png": _png_url(image),
+            "height_px": image.height,
+            "paper_mm": round(image.height / DOTS_PER_MM),
+        }
+        if body.get("print") is True:
+            result["job"] = self.printer.submit(
+                image, "test", manual=True, approved=_confirmed(body)
+            )
+            module_log(f"image test queued: {result['paper_mm']} mm")
+        return result
+
     # -- QR selections -------------------------------------------------
     def set_server(self, patch: Any) -> dict[str, Any]:
         """Change the live server settings (``config.LIVE_SERVER_KEYS``)."""
@@ -574,6 +621,8 @@ class Service:
                 "modules_dir": str(self.modules_dir) if self.modules_dir else "",
             },
             "printer": self._printer_snapshot(config["printer"]),
+            "images": config["images"],
+            "image_defaults": dict(DEFAULT_IMAGES),
             "modules": [
                 self._module_snapshot(module_id, config)
                 for module_id in sorted(self.registry)

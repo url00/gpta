@@ -537,7 +537,7 @@ def wide_margins() -> bool:
     return _wide_margins
 
 
-def _side_margin(width_px: int) -> int:
+def side_margin(width_px: int) -> int:
     """Blank dots added on each side of a ``width_px`` image."""
     if not _wide_margins:
         return 0
@@ -1044,7 +1044,7 @@ def render_image(
         lead = receipt.lead
     columns = LAYOUT_COLUMNS[receipt.layout if layout is None else layout]
     paper = int(width_px)
-    side = _side_margin(paper)
+    side = side_margin(paper)
     # Fonts follow the paper, not the narrower strip between the margins.
     theme = theme_for(paper, scale)
     with _RENDER_LOCK:

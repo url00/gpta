@@ -24,7 +24,8 @@ log = logging.getLogger("gpta.httpserver")
 
 MAX_BODY = 64 * 1024
 # Instant prints carry the pasted text itself (up to 150,000 characters).
-LARGE_BODY_PATHS = {"/api/instant/preview", "/api/instant/print"}
+# The image test may carry a picture (the console shrinks it first).
+LARGE_BODY_PATHS = {"/api/instant/preview", "/api/instant/print", "/api/images/test"}
 MAX_LARGE_BODY = 1024 * 1024
 STATE_CHANGING = {"POST", "PATCH"}
 
@@ -75,6 +76,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("GET", r"/api/selections", "selections"),
         ("POST", r"/api/selections/test", "selection_test"),
         ("PATCH", r"/api/server", "patch_server"),
+        ("PATCH", r"/api/images", "patch_images"),
+        ("POST", r"/api/images/test", "image_test"),
         ("GET", r"/api/queue", "queue"),
         ("GET", r"/api/queue/(?P<job_id>\d{1,12})\.png", "queue_png"),
         (
@@ -255,6 +258,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_patch_server(self) -> None:
         self._json(200, {"server": self.server.service.set_server(self._body_json)})
+
+    def _h_patch_images(self) -> None:
+        self._json(200, {"images": self.server.service.set_images(self._body_json)})
+
+    def _h_image_test(self) -> None:
+        self._json(200, self.server.service.image_test(self._body_json))
 
     def _h_queue(self) -> None:
         self._json(200, self.server.service.queue())

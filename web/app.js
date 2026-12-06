@@ -1030,6 +1030,239 @@ let selectView = "";     // what the code list currently shows
 function updateSettings() {
   setValueIfIdle(document.getElementById("server-public-url"), state.server.public_url);
   setValueIfIdle(document.getElementById("server-before-work"), state.server.before_work_time);
+  updateImages();
+}
+
+// ---- image printing ----------------------------------------------------
+// The form holds unsaved changes, so polling fills it only until the
+// operator edits it (and again after Save or Undo). Every change previews
+// with the form's values; nothing is kept until Save.
+const imagePanel = document.getElementById("panel-settings");
+const imageInputs = [...imagePanel.querySelectorAll("[data-key]")];
+const imageImg = document.getElementById("image-img");
+const imageEmpty = document.getElementById("image-empty");
+const imageMeta = document.getElementById("image-meta");
+const imageKind = document.getElementById("image-kind");
+let imageSaved = null;     // settings as saved on the server
+let imageEdited = false;   // the form differs from imageSaved
+let imageUpload = null;    // the chosen picture, shrunk, as a data URL
+let imagePreviewTimer = null;
+let imagePreviewSeq = 0;
+let imagePreviewed = false;
+
+const DIFFUSION = ["floyd_steinberg", "atkinson", "stucki"];
+const ALGORITHM_NOTES = {
+  halftone: "Round dots that grow with the shade, like newsprint. Robust on thermal paper.",
+  bayer: "A fine regular pattern. Even and quick, with a visible crosshatch.",
+  floyd_steinberg: "Scattered dots with the most detail; single dots may print faintly.",
+  atkinson: "Scattered dots with clean highlights and shadows; loses some tone at the ends.",
+  stucki: "Scattered dots, smoother than Floyd-Steinberg; slowest.",
+  threshold: "Each dot black or white by its shade alone. For line art and text.",
+};
+
+function imageValues() {
+  const values = {};
+  for (const input of imageInputs) {
+    const key = input.dataset.key;
+    if (input.type === "checkbox") values[key] = input.checked;
+    else values[key] = input.dataset.number !== undefined || input.type === "number" || input.type === "range"
+      ? Number(input.value) : input.value;
+  }
+  return values;
+}
+
+function sameSettings(a, b) {
+  if (!a || !b) return false;
+  return Object.keys(a).every((key) => a[key] === b[key]);
+}
+
+function fillImageForm(values) {
+  for (const input of imageInputs) {
+    const value = values[input.dataset.key];
+    if (input.type === "checkbox") input.checked = Boolean(value);
+    else input.value = String(value);
+  }
+  showImageControls();
+}
+
+function screenNote(cell, angle) {
+  const spacing = angle === 45 ? cell * Math.SQRT2 : cell;
+  const shades = (angle === 45 ? 4 * cell * cell : cell * cell) + 1;
+  return `${Math.round(203 / spacing)} lines per inch, ${shades} shades.`;
+}
+
+function showImageControls() {
+  const values = imageValues();
+  for (const node of imagePanel.querySelectorAll("[data-for]")) {
+    node.hidden = !node.dataset.for.split(" ").includes(values.algorithm);
+  }
+  let note = ALGORITHM_NOTES[values.algorithm] || "";
+  if (values.algorithm === "halftone") note += ` ${screenNote(values.halftone_cell, values.halftone_angle)}`;
+  document.getElementById("image-algorithm-note").textContent = note;
+  const show = (key, text) => { document.getElementById(`image-${key}-value`).textContent = text; };
+  show("diffusion", `${values.diffusion}%`);
+  show("threshold", String(values.threshold));
+  show("brightness", values.brightness > 0 ? `+${values.brightness}` : String(values.brightness));
+  show("contrast", values.contrast > 0 ? `+${values.contrast}` : String(values.contrast));
+  show("gamma", values.gamma.toFixed(2));
+  show("sharpen", `${values.sharpen}%`);
+  document.getElementById("image-revert").disabled = !imageEdited;
+}
+
+function updateImages() {
+  if (!state.images) return;
+  const saved = JSON.stringify(state.images);
+  if (!imageEdited && saved !== JSON.stringify(imageSaved)) {
+    imageSaved = state.images;
+    fillImageForm(imageSaved);
+    imagePreviewed = false;
+  }
+  if (!imagePreviewed && !document.getElementById("panel-settings").hidden) schedulePreview(0);
+}
+
+function imageBody(print) {
+  const body = { image: imageKind.value, settings: imageValues(), print };
+  if (imageKind.value === "upload") body.upload = imageUpload;
+  return body;
+}
+
+function showImageResult(result) {
+  imageImg.src = result.png;
+  imageImg.hidden = false;
+  imageEmpty.hidden = true;
+  imageImg.onload = () => {
+    const zoom = document.getElementById("image-zoom").checked;
+    imageImg.style.width = zoom ? `${imageImg.naturalWidth * 2}px` : `${imageImg.naturalWidth}px`;
+  };
+  imageMeta.textContent = `${result.height_px} dots tall, about ${paperLength(result.paper_mm)} of paper.`;
+}
+
+function schedulePreview(delay = 250) {
+  imagePreviewed = true;
+  if (imagePreviewTimer) clearTimeout(imagePreviewTimer);
+  imagePreviewTimer = setTimeout(previewImage, delay);
+}
+
+async function previewImage() {
+  if (imageKind.value === "upload" && !imageUpload) {
+    imageImg.hidden = true;
+    imageEmpty.hidden = false;
+    imageEmpty.textContent = "Choose a picture to preview it.";
+    imageMeta.textContent = "";
+    return;
+  }
+  const seq = ++imagePreviewSeq;
+  try {
+    const result = await api("/api/images/test", { method: "POST", body: imageBody(false) });
+    if (seq === imagePreviewSeq) showImageResult(result);
+  } catch (error) {
+    if (seq === imagePreviewSeq) showBanner(error.message);
+  }
+}
+
+// Shrinks a picture to at most twice the paper width (plenty to dither
+// from) and re-encodes it as JPEG on white, so uploads stay small. The file
+// is read as a data: URL because the console's Content-Security-Policy
+// allows images only from the server and data: URLs (not blob: URLs).
+const UPLOAD_MAX_CHARS = 900 * 1024; // the server takes 1 MB request bodies
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("That file could not be read."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function shrinkPicture(file) {
+  const source = await readAsDataUrl(file);
+  const img = new Image();
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error("That file is not a picture this browser can open."));
+    img.src = source;
+  });
+  const paper = (state && state.printer.width_px) || 576;
+  let scale = Math.min(1, (2 * paper) / img.naturalWidth, (8 * paper) / img.naturalHeight);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  // Lower the JPEG quality first, then the size, down to the paper width.
+  for (;;) {
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.92, 0.8, 0.65]) {
+      const data = canvas.toDataURL("image/jpeg", quality);
+      if (data.length <= UPLOAD_MAX_CHARS) return data;
+    }
+    if (canvas.width <= paper) break;
+    scale = Math.max(scale * 0.7, paper / img.naturalWidth);
+  }
+  throw new Error("That picture is too large to upload, even shrunk; try a smaller one.");
+}
+
+function bindImages() {
+  for (const input of imageInputs) {
+    input.addEventListener("input", () => {
+      imageEdited = !sameSettings(imageValues(), imageSaved);
+      showImageControls();
+      schedulePreview();
+    });
+  }
+  imageKind.addEventListener("change", () => {
+    document.getElementById("image-file-field").hidden = imageKind.value !== "upload";
+    schedulePreview(0);
+  });
+  document.getElementById("image-file").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      imageUpload = await shrinkPicture(file);
+      schedulePreview(0);
+    } catch (error) {
+      showBanner(error.message);
+    }
+  });
+  document.getElementById("image-zoom").addEventListener("change", (event) => {
+    imageImg.closest(".paper").classList.toggle("zoom", event.target.checked);
+    if (imageImg.naturalWidth) {
+      imageImg.style.width = `${imageImg.naturalWidth * (event.target.checked ? 2 : 1)}px`;
+    }
+  });
+  const save = document.getElementById("image-save");
+  save.addEventListener("click", () => {
+    busy(save, async () => {
+      const result = await api("/api/images", { method: "PATCH", body: imageValues() });
+      imageSaved = result.images;
+      imageEdited = false;
+      fillImageForm(imageSaved);
+      showBanner("Image settings saved.");
+    });
+  });
+  document.getElementById("image-revert").addEventListener("click", () => {
+    imageEdited = false;
+    fillImageForm(imageSaved);
+    schedulePreview(0);
+  });
+  document.getElementById("image-defaults").addEventListener("click", () => {
+    fillImageForm(state.image_defaults);
+    imageEdited = !sameSettings(imageValues(), imageSaved);
+    showImageControls();
+    schedulePreview(0);
+  });
+  const print = document.getElementById("image-print");
+  print.addEventListener("click", () => {
+    busy(print, async () => {
+      if (imageKind.value === "upload" && !imageUpload) throw new Error("Choose a picture first.");
+      const result = await api("/api/images/test", { method: "POST", body: imageBody(true) });
+      showImageResult(result);
+      showBanner(queuedNotice(result.job));
+      await refresh();
+    });
+  });
 }
 
 function dayTime(iso) {
@@ -1144,6 +1377,7 @@ async function init() {
   bindQueue();
   bindSimulator();
   bindSettings();
+  bindImages();
   bindLogs();
   await refresh();
   setInterval(refresh, 2000);

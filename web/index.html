@@ -199,6 +199,85 @@
         <button id="server-save" type="button">Save address</button>
       </div>
 
+      <h3>Image printing</h3>
+      <p class="desc">How pictures become printable dots, for anything that prints images. Changes preview straight away; <strong>Save settings</strong> keeps them. Thermal dots spread as they burn, so prints come out darker than the preview: print the test chart, find the step that looks like its label says, and raise gamma until they match.</p>
+      <div class="printer-form" id="image-form">
+        <label class="field">Dithering
+          <select id="image-algorithm" data-key="algorithm" autocomplete="off">
+            <option value="halftone">Halftone dots</option>
+            <option value="bayer">Ordered (Bayer 8x8)</option>
+            <option value="floyd_steinberg">Floyd-Steinberg</option>
+            <option value="atkinson">Atkinson</option>
+            <option value="stucki">Stucki</option>
+            <option value="threshold">Threshold (no dither)</option>
+          </select>
+        </label>
+        <p id="image-algorithm-note" class="meta image-note"></p>
+
+        <label class="field" data-for="halftone" title="Dots per halftone cell side: smaller is finer, larger shows more shades">Dot cell (dots)
+          <input id="image-cell" data-key="halftone_cell" type="number" min="3" max="12" step="1" autocomplete="off">
+        </label>
+        <label class="field" data-for="halftone">Screen angle
+          <select id="image-angle" data-key="halftone_angle" data-number autocomplete="off">
+            <option value="45">45° (least visible)</option>
+            <option value="0">0°</option>
+          </select>
+        </label>
+
+        <label class="field" data-for="floyd_steinberg atkinson stucki" title="How much of each dot's rounding error is passed on; less gives cleaner highlights and shadows">Diffusion <output id="image-diffusion-value"></output>
+          <input id="image-diffusion" data-key="diffusion" type="range" min="0" max="100" step="5" autocomplete="off">
+        </label>
+        <label class="check" data-for="floyd_steinberg atkinson stucki" title="Alternate the direction of each row, which avoids diagonal worm patterns"><input type="checkbox" id="image-serpentine" data-key="serpentine" autocomplete="off"> Serpentine scan</label>
+
+        <label class="field" data-for="threshold">Threshold <output id="image-threshold-value"></output>
+          <input id="image-threshold" data-key="threshold" type="range" min="1" max="254" step="1" autocomplete="off">
+        </label>
+      </div>
+
+      <div class="printer-form">
+        <label class="field">Brightness <output id="image-brightness-value"></output>
+          <input id="image-brightness" data-key="brightness" type="range" min="-100" max="100" step="5" autocomplete="off">
+        </label>
+        <label class="field">Contrast <output id="image-contrast-value"></output>
+          <input id="image-contrast" data-key="contrast" type="range" min="-100" max="100" step="5" autocomplete="off">
+        </label>
+        <label class="field" title="1 prints the exact share of dots; higher lightens midtones to make up for dots spreading">Gamma <output id="image-gamma-value"></output>
+          <input id="image-gamma" data-key="gamma" data-number type="range" min="0.3" max="3" step="0.05" autocomplete="off">
+        </label>
+        <label class="field" title="Unsharp mask before dithering, to keep edges crisp">Sharpen <output id="image-sharpen-value"></output>
+          <input id="image-sharpen" data-key="sharpen" type="range" min="0" max="300" step="10" autocomplete="off">
+        </label>
+        <label class="check" title="Stretch each picture so its darkest and lightest parts use the full range"><input type="checkbox" id="image-auto-levels" data-key="auto_levels" autocomplete="off"> Auto levels</label>
+      </div>
+      <div class="actions">
+        <button id="image-save" type="button">Save settings</button>
+        <button id="image-revert" type="button" class="secondary">Undo changes</button>
+        <button id="image-defaults" type="button" class="secondary">Defaults</button>
+      </div>
+
+      <p class="desc image-test-desc">Test prints use the settings above, saved or not.</p>
+      <div class="printer-form">
+        <label class="field">Test image
+          <select id="image-kind" autocomplete="off">
+            <option value="chart">Test chart</option>
+            <option value="compare">Every method side by side</option>
+            <option value="upload">Your own picture</option>
+          </select>
+        </label>
+        <label class="field" id="image-file-field" hidden>Picture
+          <input id="image-file" type="file" accept="image/*" autocomplete="off">
+        </label>
+      </div>
+      <div class="actions">
+        <button id="image-print" type="button">Print test image</button>
+        <label class="check"><input type="checkbox" id="image-zoom" autocomplete="off"> Zoom to see the dots</label>
+      </div>
+      <p id="image-meta" class="meta"></p>
+      <div class="paper select-paper image-paper">
+        <img id="image-img" alt="Image test preview" hidden>
+        <p id="image-empty" class="receipt-empty">The preview appears here.</p>
+      </div>
+
       <h3>QR selection test</h3>
       <p class="desc">Makes a sample list the way a module does: each item has a code that, when scanned, tells this server which item was chosen. Scanning a test code prints a short confirmation. A second scan of the same code within <span id="select-debounce">30</span> seconds is ignored.</p>
       <div class="printer-form">

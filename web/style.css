@@ -476,3 +476,14 @@ pre { margin: 0.35rem 0 0; font: inherit; }
 .select-paper { margin: 0.8rem 0; }
 .select-paper .receipt-empty { margin: 4rem auto; }
 .jobs li.expired { opacity: 0.6; }
+
+/* ---- image printing ---------------------------------------------- */
+.image-note { grid-column: 2; align-self: end; margin: 0 0 0.4rem; }
+.field output { font-weight: normal; }
+.field input[type="range"] { padding: 0; accent-color: var(--ink); }
+.settings-panel .image-test-desc { margin-top: 1.2rem; }
+.image-paper { overflow-x: auto; justify-content: flex-start; }
+/* Dots are the point here: never smooth them when scaling. */
+.image-paper img { image-rendering: pixelated; margin: 0 auto; }
+.image-paper.zoom img { max-width: none; }
+@media (max-width: 600px) { .image-note { grid-column: 1; } }
