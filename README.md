@@ -82,8 +82,6 @@ next start and forget its saved state.
 |---|---|---|---|
 | `affirmations` | 5 minutes | 500 chars | auto print before work, time zone, include date |
 | `hackernews` | 7 days | 10 items, 3000 chars | window days, min score, scan limit (60), only text articles, shortest article, paper estimates, comments (threads, replies, longest reply) |
-| `google_tasks` | 5 minutes | 30 tasks per list, 3000 chars | auto print before work, time zone, list, completed today, credentials file |
-| `google_calendar` | 5 minutes | 30 events, 3000 chars | auto print before work, time zone, calendar, 12/24-hour, credentials file |
 | `weather` | 5 minutes | 3000 chars | auto print before work, time zone, latitude, longitude, units, 12/24-hour, alerts |
 
 - **Daily Affirmation** picks one line per day from
@@ -113,24 +111,10 @@ next start and forget its saved state.
     paper estimates"). The comments estimate costs one request per comment
     shown, for every listed story.
 - **Before work time** (Settings tab, 08:00 by default) is when you leave
-  for work. Daily Affirmation, Google Tasks, Google Calendar and Weather each
-  have an **Auto
-  print before work** switch: when it is on, the module makes its daily
-  print at the first check at or after that time, in the server's time zone
+  for work. Daily Affirmation and Weather each have an **Auto print before
+  work** switch: when it is on, the module makes its daily print at the
+  first check at or after that time, in the server's time zone
   unless the module sets its own.
-- **Google Tasks** checks your tasks every 5 minutes. With **Auto print
-  before work** on, the first check at or after the before work time prints
-  the day's list and nothing is fetched earlier; after that a new list
-  prints only when something changed (a task added, edited or ticked off).
-  With it off there is no daily list, only the prints for changes. Tasks
-  completed today print as ticked boxes. **Run** always prints. Setup is
-  below.
-
-- **Google Calendar** works the same way for today's events: the itinerary
-  prints at the before work time, then again whenever an event for today is
-  added, moved, renamed or removed. All-day events come first; events you
-  declined are left out. It reads your main calendar unless you name
-  another, or `*` for every calendar ticked in Google Calendar's sidebar.
 - **Weather** prints today's forecast at the before work time (when **Auto
   print before work** is on): conditions, high
   and low, precipitation, wind, UV, sunrise and sunset, and the rest of the
@@ -143,47 +127,6 @@ next start and forget its saved state.
   server's location, looked up once a day from its public IP address by
   [ipapi.co](https://ipapi.co/); set both to choose a place or to skip that
   lookup.
-
-### Google Tasks and Calendar setup
-
-A personal Google account can only be reached through OAuth with your own
-consent (service accounts cannot see a personal account's tasks, and Google's
-TV/device sign-in does not allow the Tasks scope). GPTA uses a **Desktop app**
-OAuth client and stores a refresh token, read-only (`tasks.readonly` and
-`calendar.readonly`). Both modules share the one sign-in.
-
-1. In the [Google Cloud console](https://console.cloud.google.com/), create a
-   project (any name).
-2. **APIs & Services → Library**: enable **Google Tasks API** and **Google
-   Calendar API**.
-3. **Google Auth Platform → Branding**: fill in an app name and your email.
-   If it asks for a privacy policy, GPTA serves one at `/privacy` (edit
-   `web/privacy.html` to taste); the address must be reachable publicly.
-   **Audience**: choose **External**, then **Publish app** so the status is
-   **In production**. This matters: while the app is in *Testing*, Google
-   expires the sign-in every 7 days. No verification is needed for your own
-   use.
-4. **Google Auth Platform → Clients → Create client**: type **Desktop app**.
-   Download its JSON file.
-5. On the GPTA machine, run:
-
-   ```bash
-   python3 scripts/google_oauth.py --client-file ~/Downloads/client_secret_XXXX.json
-   ```
-
-   Open the link, pick your account, and at "Google hasn't verified this app"
-   choose **Advanced → Go to (app name)**. If the GPTA machine has no browser,
-   add `--paste`: open the link on another device and paste back the
-   `http://127.0.0.1:8765/?...` address the browser ends on (the page itself
-   fails to load; that is expected).
-6. The script writes `data/google_credentials.json` (mode 0600, never exposed
-   by the HTTP API) and lists your task lists and calendars. Enable the
-   modules in the console and press **Run** for a first print.
-
-If the module later reports that Google rejected the saved sign-in, run the
-script again. That happens if you revoke access, or after 6 months without
-use, and once after upgrading from 0.4.0 to add Calendar to the sign-in
-(tick every permission box on Google's screen).
 
 To write a module, see [docs/module-authoring.md](docs/module-authoring.md).
 

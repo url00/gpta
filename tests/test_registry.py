@@ -26,8 +26,6 @@ class RegistryTests(unittest.TestCase):
             sorted(modules),
             [
                 "affirmations",
-                "google_calendar",
-                "google_tasks",
                 "hackernews",
                 "weather",
             ],
@@ -44,8 +42,6 @@ class RegistryTests(unittest.TestCase):
             limits,
             {
                 "affirmations": ["max_chars"],
-                "google_calendar": ["max_chars", "max_items"],
-                "google_tasks": ["max_chars", "max_items"],
                 "hackernews": ["max_chars", "max_items"],
                 "weather": ["max_chars"],
             },

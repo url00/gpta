@@ -1,11 +1,10 @@
 """Weather: the day's forecast before work, plus alerts as they are issued.
 
-Runs every few minutes, like the Google Tasks and Calendar modules. With
-"Auto print before work" on, the first run at or after the global before
-work time prints today's forecast with any alerts in effect. Every run, day
-and night, also checks for weather alerts and prints each new one once; a
-run with nothing new raises ``Skip``. A manual run always prints the
-forecast.
+Runs every few minutes. With "Auto print before work" on, the first run at
+or after the global before work time prints today's forecast with any
+alerts in effect. Every run, day and night, also checks for weather alerts
+and prints each new one once; a run with nothing new raises ``Skip``. A
+manual run always prints the forecast.
 
 The forecast comes from Open-Meteo and alerts from the US National Weather
 Service (so alerts cover the United States only); neither needs an account.
